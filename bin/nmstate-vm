@@ -8,16 +8,21 @@
 # Usage:
 #   nmstate-vm build          cargo build --release nmstatectl
 #   nmstate-vm deploy         build + install nmstatectl in the guest
-#   nmstate-vm apply <state>  apply a YAML: a local path or a name in examples/
-#   nmstate-vm show [iface]   nmstatectl show on the VM
-#   nmstate-vm status         deployed nmstatectl version
 #   nmstate-vm test [args]    deploy + run tests/integration in the VM (pytest args)
+#   nmstate-vm status         deployed nmstatectl version
+#   nmstate-vm <cmd> [args]   run any other nmstatectl subcommand in the guest
+#                             (show, apply, commit, rollback, edit, policy, gc,
+#                             gr, validate, statistic, format, autoconf,
+#                             service, persist-nic-names, version, ...).
+#                             State-file args (apply/gc/gr/policy/validate)
+#                             resolve like `apply`: a local path or a name in
+#                             examples/, uploaded to the guest.
 set -euo pipefail
 
 DOMAIN="${TESTVM_DOMAIN:-nm-rawhide}"
 testvm() { TESTVM_CALLER_PID="$PPID" "$(dirname "$(readlink -f "$0")")/testvm" -d "$DOMAIN" "$@"; }
 HOST=$(testvm host)
-REPO="${NMSTATE_REPO:-$HOME/rh-src/nmstate}"
+REPO="${NMSTATE_REPO:-$HOME/workspace/nmstate}"
 RUST="$REPO/rust"
 BIN="$RUST/target/release/nmstatectl"
 SRC=/mnt/nmstate
@@ -27,10 +32,30 @@ case "$DOMAIN" in nm-c9s|nm-c10s) GUEST_BUILD=true ;; esac
 
 sh() { ssh "$HOST" "$@"; }
 
+# Canonicalize nmstatectl subcommand aliases (show/s, apply/a/set, ...).
+case "${1:-}" in
+  s) set -- show "${@:2}" ;;
+  a|set) set -- apply "${@:2}" ;;
+  p) set -- policy "${@:2}" ;;
+  f|fmt) set -- format "${@:2}" ;;
+  st) set -- statistic "${@:2}" ;;
+  v) set -- validate "${@:2}" ;;
+esac
+
+# nmstatectl subcommands that take a state file argument (resolved/uploaded on
+# the host) and those that mutate guest network state (take the lease).
+NMSTATECTL_CMDS="autoconf show apply commit rollback edit service policy format gc gr statistic validate version persist-nic-names"
+FILE_CMDS="apply gc gr policy validate"
+MUTATING_CMDS="apply commit rollback edit autoconf service persist-nic-names"
+
 case "${1:-}" in
   show|status|"") ;;
   build) if $GUEST_BUILD; then testvm claim "nmstate-vm build"; fi ;;
-  deploy|apply|test) testvm claim "nmstate-vm $1" ;;
+  deploy|test) testvm claim "nmstate-vm $1" ;;
+  *)
+    [[ " $MUTATING_CMDS " == *" $1 "* ]] &&
+      testvm claim "nmstate-vm $1"
+    ;;
 esac
 
 # nmstate is mounted on demand so existing cloud-init seeds need no changes.
@@ -54,12 +79,48 @@ guest_build() {
 
 host_build() { cargo build --release --bin nmstatectl --manifest-path "$RUST/Cargo.toml"; }
 
-resolve_state() {
-  local s="$1"
+try_state() {
+  local s="$1" cand
   for cand in "$s" "$REPO/examples/$s" "$REPO/examples/$s.yml"; do
     [ -f "$cand" ] && { echo "$cand"; return 0; }
   done
-  echo "state not found: $s (tried path and examples/)" >&2; return 1
+  return 1
+}
+
+# Run `nmstatectl <cmd> args...` in the guest. For FILE_CMDS, any arg that
+# names a local state file (or an examples/ name) is uploaded to the guest and
+# replaced with its remote path; other args pass through untouched.
+# edit/service get a tty (editor / foreground service).
+run_nmstatectl() {
+  local cmd="${1:-}"
+  [ -n "$cmd" ] || { sed -n '2,19p' "$0" >&2; return 1; }
+  shift
+  if [[ " $NMSTATECTL_CMDS " != *" $cmd "* ]]; then
+    echo "unknown command: $cmd (not an nmstatectl subcommand or meta command)" >&2
+    sed -n '2,20p' "$0"
+    return 1
+  fi
+  local -a args=()
+  if [[ " $FILE_CMDS " == *" $cmd "* ]]; then
+    local a f remote
+    for a in "$@"; do
+      if f=$(try_state "$a"); then
+        remote="/tmp/nmstate-vm-$(basename "$f")"
+        scp -q "$f" "$HOST:$remote"
+        args+=("$remote")
+      else
+        args+=("$a")
+      fi
+    done
+  else
+    args=("$@")
+  fi
+  local quoted="$(printf '%q ' nmstatectl "$cmd" "${args[@]}")"
+  if [[ $cmd == edit || $cmd == service ]]; then
+    ssh -t "$HOST" "$quoted"
+  else
+    sh "$quoted"
+  fi
 }
 
 case "${1:-}" in
@@ -78,14 +139,8 @@ deploy)
   fi
   ;;
 
-apply)
-  state=$(resolve_state "${2:?usage: nmstate-vm apply <state>}")
-  scp "$state" "$HOST:/tmp/state.yml"
-  sh "nmstatectl apply /tmp/state.yml"
-  ;;
-
-show)
-  sh "nmstatectl show ${2:-}"
+apply|show)
+  run_nmstatectl "$@"
   ;;
 
 status)
@@ -117,8 +172,12 @@ test)
   fi
   ;;
 
+"")
+  sed -n '2,19p' "$0"
+  ;;
+
 *)
-  sed -n '2,16p' "$0"
-  exit 1
+  # Any other nmstatectl subcommand: pass it through to the guest.
+  run_nmstatectl "$@"
   ;;
 esac
