@@ -30,6 +30,22 @@ MESON_OPTS=(-Ddocs=false -Dmore_asserts=auto --prefix=/usr --sysconfdir=/etc --l
 
 sh() { ssh "$HOST" "$@"; }
 
+# Resolve the libvirtd connection for console/view: an explicit
+# $TESTVM_VIRSH_URI wins, then the local system daemon, then the container
+# host's TCP daemon on loopback (the host libvirtd port is forwarded to
+# localhost:16509), and finally the host by its docker DNS name.
+virsh_uri() {
+  if [ -n "${TESTVM_VIRSH_URI:-}" ]; then
+    echo "$TESTVM_VIRSH_URI"
+  elif virsh -c qemu:///system list >/dev/null 2>&1; then
+    echo qemu:///system
+  elif virsh -c qemu+tcp://127.0.0.1/system list >/dev/null 2>&1; then
+    echo qemu+tcp://127.0.0.1/system
+  else
+    echo qemu+tcp://host.containers.internal/system
+  fi
+}
+
 case "${1:-}" in
   ssh|status|console|view|"") ;;
   *) testvm claim "nm-vm $1" ;;
@@ -225,12 +241,12 @@ status)
 
 console)
   # serial console with root autologin; recovery path when networking is down. exit: Ctrl+]
-  exec virsh -c qemu:///system console "$DOMAIN"
+  exec virsh -c "$(virsh_uri)" console "$DOMAIN"
   ;;
 
 view)
   # graphical VNC console
-  exec virt-viewer -c qemu:///system "$DOMAIN"
+  exec virt-viewer -c "$(virsh_uri)" "$DOMAIN"
   ;;
 
 ssh)

@@ -34,7 +34,28 @@
 set -euo pipefail
 
 SNAP_DEFAULT=baseline-known-good
-VIRSH=(virsh -c qemu:///system)
+# Resolve the libvirtd connection: an explicit $TESTVM_VIRSH_URI wins, then
+# the local system daemon, then the container host's TCP daemon on loopback
+# (the host libvirtd port is forwarded to localhost:16509), and finally the
+# host by its docker DNS name.
+virsh_uri() {
+  if [ -n "${TESTVM_VIRSH_URI:-}" ]; then
+    echo "$TESTVM_VIRSH_URI"
+  elif virsh -c qemu:///system list >/dev/null 2>&1; then
+    echo qemu:///system
+  elif virsh -c qemu+tcp://127.0.0.1/system list >/dev/null 2>&1; then
+    echo qemu+tcp://127.0.0.1/system
+  else
+    echo qemu+tcp://host.containers.internal/system
+  fi
+}
+# Resolve the URI lazily: validation and lease checks must be able to fail
+# before any virsh connection is attempted.
+VIRSH_URI=""
+virsh_cmd() {
+  if [ -z "$VIRSH_URI" ]; then VIRSH_URI=$(virsh_uri); fi
+  virsh -c "$VIRSH_URI" "$@"
+}
 KNOWN=(nm-rawhide nm-rawhide-gnome nm-c10s nm-c11s nm-c9s)
 
 DOMAIN="${TESTVM_DOMAIN:-nm-rawhide}"
@@ -54,7 +75,8 @@ HOST=$(host_for "$DOMAIN")
 if [ "${1:-}" = host ]; then echo "$HOST"; exit 0; fi
 SSH_WAIT=(ssh -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
 
-LEASE_DIR="${XDG_RUNTIME_DIR:?needed for the domain lease}/testvm"
+LEASE_DIR="${XDG_RUNTIME_DIR:-/run/user/0}/testvm"
+mkdir -p "$LEASE_DIR"
 LEASE="$LEASE_DIR/$DOMAIN.lease"
 
 # The pid of the session, not this shell: each Bash call from an agent is a
@@ -97,7 +119,7 @@ process_start() {
 # connection or permission failure is printed and reported as "error".
 domstate() {
   local out
-  if out=$("${VIRSH[@]}" domstate "$1" 2>&1); then echo "$out"; return 0; fi
+  if out=$(virsh_cmd domstate "$1" 2>&1); then echo "$out"; return 0; fi
   case "$out" in
   *"failed to get domain"*|*"Domain not found"*) echo undefined; return 0 ;;
   esac
@@ -238,14 +260,14 @@ up)
   state=$(domstate "$DOMAIN")
   case "$state" in
   running) ;;
-  paused) "${VIRSH[@]}" resume "$DOMAIN" ;;
-  *) "${VIRSH[@]}" start "$DOMAIN" ;;
+  paused) virsh_cmd resume "$DOMAIN" ;;
+  *) virsh_cmd start "$DOMAIN" ;;
   esac
   wait_ssh
   ;;
 
 down)
-  "${VIRSH[@]}" shutdown "$DOMAIN"
+  virsh_cmd shutdown "$DOMAIN"
   ;;
 
 status)
@@ -256,17 +278,17 @@ status)
 
 rollback)
   snap="${2:-$SNAP_DEFAULT}"
-  with_progress "rollback to $snap" "${VIRSH[@]}" snapshot-revert "$DOMAIN" "$snap" --running
+  with_progress "rollback to $snap" virsh_cmd snapshot-revert "$DOMAIN" "$snap" --running
   wait_ssh
   ;;
 
 snapshot)
   name="${2:?usage: testvm snapshot <name>}"
-  with_progress "snapshot $name" "${VIRSH[@]}" snapshot-create-as "$DOMAIN" "$name"
+  with_progress "snapshot $name" virsh_cmd snapshot-create-as "$DOMAIN" "$name"
   ;;
 
 snapshots)
-  "${VIRSH[@]}" snapshot-list "$DOMAIN"
+  virsh_cmd snapshot-list "$DOMAIN"
   ;;
 
 domains)
@@ -292,7 +314,7 @@ wait)
   ;;
 
 console)
-  exec "${VIRSH[@]}" console "$DOMAIN"
+  exec virsh_cmd console "$DOMAIN"
   ;;
 
 ssh)
