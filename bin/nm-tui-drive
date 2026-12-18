@@ -56,6 +56,14 @@ class Env:
         self.address = None
 
     def __enter__(self):
+        try:
+            self._start()
+        except BaseException:
+            self._cleanup()
+            raise
+        return self
+
+    def _start(self):
         # dbus-daemon --print-address can block forever on a piped stdout.
         addr_file = Path(self.tmp) / "bus-address"
         with open(addr_file, "w") as fd:
@@ -76,9 +84,11 @@ class Env:
         )
         if not self._wait_for_name():
             raise RuntimeError("mock service never claimed the bus name")
-        return self
 
     def __exit__(self, *exc):
+        self._cleanup()
+
+    def _cleanup(self):
         for proc in (self.mock, self.bus):
             if proc and proc.poll() is None:
                 proc.terminate()
@@ -86,6 +96,7 @@ class Env:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def env(self):
