@@ -484,7 +484,7 @@
       "invocation": {
         "cwd": "{repo}",
         "argv": ["make", "test"],
-        "environment": {"TAGS": "", "TESTS_DIR": "", "SKIP_BUILD": ""}
+        "environment": {"TAGS": "", "TESTS_DIR": "", "SKIP_BUILD": "", "MAKEFLAGS": "", "GNUMAKEFLAGS": ""}
       },
       "effects": ["May fetch dependencies, write build artifacts and run checkout scripts on the host."],
       "evidence": {

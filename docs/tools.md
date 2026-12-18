@@ -30,7 +30,8 @@ ID, title, description or intent terms. An empty result is explicit.
 | `engine.acceptance` | Only cases marked `engine`, with independent Linux observations | Root inside a disposable VM |
 
 For the full host shell suite use the catalog environment. It clears inherited
-`TAGS`, `TESTS_DIR` and `SKIP_BUILD`. For a focused run use the checkout's
+`TAGS`, `TESTS_DIR`, `SKIP_BUILD`, `MAKEFLAGS` and `GNUMAKEFLAGS` so a parent
+make invocation cannot reapply its filters. For a focused run use the checkout's
 `make test TAGS=...` directly and inspect the selected scripts. The runner can
 exit successfully with zero matches. For engine and executor checks first
 confirm the selected checkout contains the cases, scripts and Make targets
@@ -72,8 +73,11 @@ nm-tools doctor --config /absolute/workspace-tools.json --json
 There is no default config, sibling checkout search, branch switch or inferred
 merged baseline. Named checkouts require explicit absolute paths and a
 `required` boolean. Configured capabilities name a checkout, required/optional
-status and checkout-relative files and/or executable names. Their `guidance`
-explains how to obtain a missing capability separately; it is never executed.
+status and checkout-relative files or executable names. All `files` and
+`commands` must be present. A nonempty `any_files` list additionally requires
+at least one of those paths. Use it for alternative implementations such as
+`scripts/spec-refs.py` and `scripts/check-spec-ref.sh`. Check hooks and CI for
+the supported command and flags. The doctor only displays `guidance`.
 Do not treat the sample's branch-specific files as present on another branch.
 
 The schema-v1 `workspace-doctor` report contains:

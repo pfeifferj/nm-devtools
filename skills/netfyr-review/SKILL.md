@@ -13,8 +13,9 @@ Read the [netfyr workflow](../netfyr/SKILL.md) for contribution rules and
 Resolve the requested PR, branch or commit and its base. Verify that the
 checkout and graph cover the requested revision. Otherwise inspect exact
 Git objects and diffs. Read the full commit messages and PR description.
-If `scripts/check-spec-ref.sh` exists, check the supported flags and run it
-on the nonempty review range. Otherwise inspect declarations directly.
+Find the checker used by the selected revision's hooks and CI. Confirm its
+arguments before checking the nonempty review range and PR description.
+Inspect declarations directly when that revision has no checker.
 Check a completion with `specdoc spec trailers PATH --namespace NS --check-ref REF`
 and independently verify the original merged PR added that file. Apply the
 merged reference rules even when hooks or older examples lag.

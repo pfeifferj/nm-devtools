@@ -79,7 +79,8 @@ class DiscoveryTest(unittest.TestCase):
 
     def test_host_checks_bind_the_selected_checkout_without_quint(self):
         (self.netfyr / "scripts/test-quint.sh").unlink()
-        env = {"TAGS": "no-match", "SKIP_BUILD": "1", "TESTS_DIR": "/other"}
+        env = {"TAGS": "no-match", "SKIP_BUILD": "1", "TESTS_DIR": "/other",
+               "MAKEFLAGS": "TAGS=build", "GNUMAKEFLAGS": "TAGS=meta"}
         for name, argv in (("core.rust", ["cargo", "test"]), ("core.shell", ["make", "test"])):
             with self.subTest(name=name):
                 status, result = self.invoke("search", " ".join(argv), env=env)

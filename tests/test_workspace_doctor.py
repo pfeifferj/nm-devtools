@@ -102,6 +102,28 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(result["checkouts"][0]["status"], "missing")
 
+    def test_alternate_checker_paths_do_not_relax_other_prerequisites(self):
+        names = ["spec-refs.py", "check-spec-ref.sh"]
+        cap = {"id": "checker", "required": True, "checkout": "selected",
+               "files": ["requirements.md"], "any_files": names}
+        self.data["capabilities"] = [cap]
+        self.assertEqual(self.invoke()[0], 1)
+        for name in names:
+            with self.subTest(name=name):
+                path = self.checkout / name
+                path.touch()
+                status, result = self.invoke()
+                self.assertEqual(status, 0)
+                checks = result["capabilities"][0]["checks"]
+                self.assertEqual([c["name"] for c in checks if c.get("alternative") and c["status"] == "found"], [name])
+                path.unlink()
+        (self.checkout / names[0]).touch()
+        cap["files"] = ["missing"]
+        self.assertEqual(self.invoke()[0], 1)
+        for invalid in ([], ["../outside"], ["/absolute"], "not-a-list"):
+            cap["any_files"] = invalid
+            self.assertEqual(self.invoke()[0], 2)
+
     def test_required_and_optional_capabilities(self):
         self.data["capabilities"] = [
             {"id": "available", "required": True, "checkout": "selected", "files": ["requirements.md"]},

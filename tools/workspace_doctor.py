@@ -101,16 +101,17 @@ def load_config(path):
     ids = set()
     for value in capabilities:
         require(isinstance(value, dict) and {"id", "required", "checkout"} <= value.keys() <= {
-            "id", "required", "checkout", "files", "commands", "guidance",
+            "id", "required", "checkout", "files", "any_files", "commands", "guidance",
         }, "invalid capability fields")
         require(isinstance(value["id"], str) and value["id"] and value["id"] not in ids, "invalid or duplicate capability ID")
         ids.add(value["id"])
         require(type(value["required"]) is bool and isinstance(value["checkout"], str) and value["checkout"] in checkouts, "invalid capability checkout/required")
-        require(value.get("files") or value.get("commands"), "capability needs files or commands")
-        for field in ("files", "commands"):
+        require(value.get("files") or value.get("any_files") or value.get("commands"), "capability needs files or commands")
+        for field in ("files", "any_files", "commands"):
             items = value.get(field, [])
             require(isinstance(items, list) and all(isinstance(v, str) and v for v in items), f"invalid capability {field}")
-        require(all(relative(v) for v in value.get("files", [])), "capability files must be checkout-relative")
+        require(value.get("any_files") != [], "any_files needs at least one alternative")
+        require(all(relative(v) for key in ("files", "any_files") for v in value.get(key, [])), "capability files must be checkout-relative")
         require(all(re.fullmatch(r"[A-Za-z0-9_.+-]+", v) for v in value.get("commands", [])), "commands must be executable names, never shell commands")
         require("guidance" not in value or isinstance(value["guidance"], str), "invalid guidance")
     merged = data.get("merged_specs")
@@ -412,7 +413,13 @@ def inspect(config_path, tool_root):
         for name in capability.get("commands", []):
             path = shutil.which(name, path=search)
             checks.append({"kind": "command", "name": name, "path": path, "status": "found" if path else "missing", "version": "unknown"})
-        capabilities.append({**capability, "checks": checks, "status": "missing" if any(c["status"] == "missing" for c in checks) else "unknown",
+        missing = any(c["status"] == "missing" for c in checks)
+        if "any_files" in capability:
+            alternatives = [{"kind": "file", "name": name, "alternative": True, **file_identity(root / name)}
+                            for name in capability["any_files"]]
+            missing |= not any(c["status"] == "found" for c in alternatives)
+            checks.extend(alternatives)
+        capabilities.append({**capability, "checks": checks, "status": "missing" if missing else "unknown",
                              "guidance": capability.get("guidance") or "Select a checkout containing the declared files and provision missing executables separately; runtime readiness has not been established."})
     result = {"schema_version": 1, "kind": "workspace-doctor", "config": file_identity(config_path),
               "tool_catalog": file_identity(tool_root / "tools/oracles.json"), "git": git_record,
