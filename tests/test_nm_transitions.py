@@ -212,6 +212,52 @@ class CaptureFailureTest(unittest.TestCase):
                 with self.subTest(source=source, output=output), self.assertRaises(json.JSONDecodeError):
                     self.read_source(source, stdout=output)
 
+    def settle(self, *samples):
+        settle = self.module["settled_capture"]
+        clock = mock.Mock()
+        clock.monotonic.side_effect = lambda: clock.sleep.call_count
+        with mock.patch.dict(settle.__globals__, {
+            "time": clock,
+            "_dad_pending": mock.Mock(side_effect=[s is None for s in samples]),
+            "capture": mock.Mock(side_effect=[s for s in samples if s is not None]),
+        }):
+            return settle(timeout=len(samples))
+
+    def test_settlement_deadline_rejects_changing_or_tentative_state(self):
+        for samples in (({"mtu": 1280}, {"mtu": 1500}), ({}, None), (None, None)):
+            with self.subTest(samples=samples), self.assertRaises(RuntimeError):
+                self.settle(*samples)
+
+    def test_dad_interrupts_consecutive_matching_samples(self):
+        before, after = {"mtu": 1280}, {"mtu": 1500}
+        self.assertEqual(self.settle(before, None, before, after, after), after)
+
+    def test_deadline_applies_when_capture_starts_after_dad_check(self):
+        settle = self.module["settled_capture"]
+        clock = mock.Mock()
+
+        def dad():
+            clock.monotonic.return_value += dad_duration
+            return False
+
+        def sample():
+            clock.monotonic.return_value += 0.5
+            return {"mtu": 1500}
+
+        for dad_duration in (0.7, 0.75):
+            clock.monotonic.return_value = 0
+            capture = mock.Mock(side_effect=sample)
+            with self.subTest(dad_duration=dad_duration), mock.patch.dict(settle.__globals__, {
+                "time": clock, "_dad_pending": dad, "capture": capture,
+            }):
+                if dad_duration == 0.7:
+                    self.assertEqual(settle(timeout=2), {"mtu": 1500})
+                    self.assertGreater(clock.monotonic(), 2)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        settle(timeout=2)
+                    capture.assert_called_once_with()
+
 
 class PeerStartupTest(unittest.TestCase):
     PEER = {"subject_ip": "10.5.5.1/24", "peer_ip": "10.5.5.2/24"}
@@ -424,7 +470,7 @@ class CorpusOutputTest(unittest.TestCase):
         with mock.patch.dict(command.__globals__, {
             "cases": lambda names: [self.case], "run_once": run_once,
         }), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            command(SimpleNamespace(cases=[], output=self.outdir, repeat=repeat))
+            command(SimpleNamespace(cases=[], output=self.outdir, repeat=repeat, resume=None))
 
     def assert_original_preserved(self):
         self.assertEqual(self.dest.read_text(), self.original)
@@ -476,6 +522,95 @@ class CorpusOutputTest(unittest.TestCase):
                 self.assertNotEqual(error.exception.code, 0)
                 run_once.assert_not_called()
                 self.assert_original_preserved()
+
+
+class ResumeHarvestTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.dest = self.root / "out"
+        self.source = self.root / "one.json"
+        self.source.write_text('{"name":"one"}')
+        self.main = runpy.run_path(str(SCRIPT))["main"]
+        self.tools = {"kernel": "a"}
+        self.worker = mock.Mock(side_effect=self.measure)
+
+    def measure(self, case):
+        return {**MET, "case": json.loads(case.read_text())["name"], "versions": self.tools}
+
+    def harvest(self, run="batch", repeat=2):
+        argv = ["nm-transitions", "run", "-o", str(self.dest), "-n", str(repeat)]
+        if run is not None:
+            argv += ["--resume", run]
+        self.worker.reset_mock()
+        with mock.patch.dict(self.main.__globals__, {
+            "CASE_DIR": self.root, "run_once": self.worker, "versions": lambda: self.tools,
+        }), mock.patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.main()
+        return [call.args[0].stem for call in self.worker.call_args_list]
+
+    def test_resume_repeats_only_incomplete_cases(self):
+        other = self.root / "two.json"
+        other.write_text('{"name":"two"}')
+        self.worker.side_effect = [self.measure(self.source)] * 2 + [self.measure(other), KeyboardInterrupt()]
+        with self.assertRaises(KeyboardInterrupt):
+            self.harvest()
+        self.assertFalse((self.dest / "two.jsonl").exists())
+        self.worker.side_effect = self.measure
+        self.assertEqual(self.harvest(), ["two", "two"])
+        self.assertEqual(self.harvest(), [])
+        self.source.write_text('{"name":"one","peer":null}')
+        self.assertEqual(self.harvest(), ["one", "one"])
+
+    def test_resume_requires_matching_inputs_and_complete_output(self):
+        for run, repeat in (("batch", 2), ("next", 2), ("next", 3)):
+            self.assertEqual(self.harvest(run, repeat), ["one"] * repeat)
+        dest = self.dest / "one.jsonl"
+        self.assertEqual(len(dest.read_text().splitlines()), 3)
+        dest.write_text(dest.read_text().splitlines()[0] + "\n")
+        self.assertEqual(self.harvest("next", 3), ["one"] * 3)
+        self.tools["kernel"] = "b"
+        self.assertEqual(self.harvest("next", 3), ["one"] * 3)
+        with mock.patch.dict(self.main.__globals__, {"SELF": self.source}):
+            self.assertEqual(self.harvest("next", 3), ["one"] * 3)
+            self.assertEqual(self.harvest("next", 3), [])
+        self.assertEqual(self.harvest("next", 3), ["one"] * 3)
+        self.assertEqual(self.harvest(None, 3), ["one"] * 3)
+        self.assertEqual(self.harvest("next", 3), ["one"] * 3)
+
+    def test_runner_change_during_checkpoint_prevents_reuse_or_publication(self):
+        runner = self.root / "runner"
+        original = self.main.__globals__["checkpoint"]
+
+        def change(inputs, output):
+            digest = original(inputs, output)
+            runner.write_text("changed")
+            return digest
+
+        with mock.patch.dict(self.main.__globals__, {"SELF": runner}):
+            runner.write_text("initial")
+            self.harvest()
+            for run in ("batch", "next"):
+                with self.subTest(run=run), mock.patch.dict(self.main.__globals__, {"checkpoint": change}):
+                    with self.assertRaises(SystemExit):
+                        self.harvest(run)
+                runner.write_text("initial")
+                self.assertEqual(self.harvest(), [])
+
+    def test_changed_case_during_repetition_preserves_previous_corpus(self):
+        self.harvest()
+        dest = self.dest / "one.jsonl"
+        original = dest.read_bytes()
+
+        def change(case):
+            self.source.write_text('{"name":"one","split":"dev"}')
+            return self.measure(case)
+
+        self.worker.side_effect = change
+        with self.assertRaises(SystemExit):
+            self.harvest("next")
+        self.assertEqual(dest.read_bytes(), original)
 
 
 class CaseDiscoveryTest(unittest.TestCase):

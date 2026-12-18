@@ -10,6 +10,7 @@
 #   nm-transitions list                  list known cases
 #   nm-transitions run [CASE...]         run cases (default: all)
 #   nm-transitions run -n 5 -o out/      5 repetitions each, into out/
+#   nm-transitions run --resume RUN_ID   reuse complete cases from this harvest
 #   nm-transitions selftest [CASE...]    run each twice, assert reproducible
 #
 # Cases live in ../cases/*.json relative to this script. Unrelated to the
@@ -29,6 +30,7 @@
 #   cosmetic; `selftest` exists to prove it is complete.
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -151,13 +153,17 @@ def settled_capture(timeout=3.0):
     deadline = time.monotonic() + timeout
     prev = None
     while time.monotonic() < deadline:
-        if not _dad_pending():
+        if _dad_pending():
+            prev = None
+        else:
+            if time.monotonic() >= deadline:
+                break
             cur = capture()
             if cur == prev:
                 return cur
             prev = cur
         time.sleep(0.15)
-    return prev if prev is not None else capture()
+    raise RuntimeError(f"network state did not settle within {timeout:g}s")
 
 
 def _dad_pending():
@@ -494,23 +500,69 @@ def selected_cases(names):
     return selected
 
 
+def checkpoint(inputs, output):
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
+    with output.open("rb") as stream:
+        for block in iter(lambda: stream.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest().encode("ascii")
+
+
+def verify_inputs(path, source, runner):
+    if hashlib.sha256(SELF.read_bytes()).hexdigest() != runner:
+        sys.exit("nm-transitions changed during harvest")
+    if path.read_bytes() != source:
+        raise RuntimeError("case changed during harvest")
+
+
 def cmd_run(args):
     if args.repeat < 1:
         sys.exit("repeat must be at least 1")
     selected = selected_cases(args.cases)
+    if args.resume is not None:
+        if not args.resume.strip():
+            sys.exit("--resume needs a nonempty harvest ID")
+        runner = hashlib.sha256(SELF.read_bytes()).hexdigest()
+        tools = versions()
     outdir = Path(args.output)
     outdir.mkdir(parents=True, exist_ok=True)
     broken = []
     for path in selected:
         dest = outdir / f"{path.stem}.jsonl"
+        marker = outdir / f".{path.stem}.nm-transitions"
         try:
+            if args.resume:
+                source = path.read_bytes()
+                inputs = [args.resume, args.repeat, runner, tools, str(path.resolve()),
+                          hashlib.sha256(source).hexdigest()]
+                if dest.is_file() and marker.is_file() and marker.read_bytes() == checkpoint(inputs, dest):
+                    verify_inputs(path, source, runner)
+                    print(f"{path.stem}: reusing {args.repeat} -> {dest}")
+                    continue
             with tempfile.TemporaryDirectory(dir=outdir, prefix=f".{path.stem}-") as tmp:
                 pending = Path(tmp) / dest.name
+                case = path
+                if args.resume:
+                    # Every repetition must read the same case bytes as the checkpoint.
+                    case = Path(tmp) / path.name
+                    case.write_bytes(source)
                 with pending.open("w") as fh:
                     for _ in range(args.repeat):
-                        rec = run_once(path)
+                        if args.resume:
+                            verify_inputs(path, source, runner)
+                        rec = run_once(case)
+                        if args.resume and (rec["versions"] != tools or rec["case"] != path.stem):
+                            raise RuntimeError("worker version or case identity changed")
                         fh.write(json.dumps(rec, sort_keys=True) + "\n")
+                if args.resume:
+                    staged = Path(tmp) / marker.name
+                    staged.write_bytes(checkpoint(inputs, pending))
+                    verify_inputs(path, source, runner)
+                # An interruption between renames must force a fresh measurement.
+                marker.unlink(missing_ok=True)
                 pending.replace(dest)
+                if args.resume:
+                    staged.replace(marker)
         except Exception as e:
             # A broken case is a case authoring bug; the rest of the corpus is
             # still worth collecting, so report it and keep going.
@@ -588,6 +640,7 @@ def main():
     p.add_argument("cases", nargs="*")
     p.add_argument("-o", "--output", default="transitions")
     p.add_argument("-n", "--repeat", type=int, default=1)
+    p.add_argument("--resume", metavar="RUN_ID", help="checkpoint and reuse complete cases from this harvest ID")
     p.set_defaults(fn=cmd_run)
 
     p = sub.add_parser("selftest", help="run each case twice, assert reproducible and expected")

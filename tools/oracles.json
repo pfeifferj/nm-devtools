@@ -222,6 +222,7 @@
       "context": "rootless_netns",
       "evidence_kind": "empirical_measurement",
       "limits": [
+        "This invocation always remeasures. To resume a long harvest, use nm-transitions run --resume RUN_ID from the first attempt on the same host.",
         "Namespaces isolate network state, not the host filesystem.",
         "Peer/conntrack state can be absent from capture; ceiling cases expose this limit.",
         "Cases without expectations check reproducibility only; measurements are not independent expected outcomes."
