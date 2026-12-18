@@ -234,7 +234,7 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(result["merged_specs"]["sources"][0]["status"], "missing")
 
-    def test_static_engine_comparison_without_loading_packages(self):
+    def specdoc_fixture(self):
         cli = self.checkout / "cli"
         mcp = self.checkout / "mcp"
         (cli / "lib/context").mkdir(parents=True)
@@ -243,7 +243,7 @@ class DoctorTest(unittest.TestCase):
         (cli / "lib/context/runtime.js").write_text("throw Error('never load')\n")
         (cli / "bin/specdoc.js").write_text("never execute\n")
         (mcp / "server.js").write_text("never execute\n")
-        (cli / "package.json").write_text(json.dumps({"name": "fixture-cli", "version": "1", "optionalDependencies": {"tree-sitter": "^1"}}))
+        (cli / "package.json").write_text(json.dumps({"name": "specdoc-cli", "version": "1", "optionalDependencies": {"tree-sitter": "^1"}}))
         (mcp / "node_modules").mkdir()
         (mcp / "node_modules/specdoc-cli").symlink_to(cli, target_is_directory=True)
         for name in ("tree-sitter", "tree-sitter-rust"):
@@ -251,18 +251,160 @@ class DoctorTest(unittest.TestCase):
             installed.mkdir(parents=True)
             (installed / "package.json").write_text(json.dumps({"version": "1", "scripts": {"install": "never run"}}))
         self.data["specdoc"] = {"checkout": "selected", "require_mcp": True}
+        return cli, mcp / "node_modules/specdoc-cli"
+
+    def test_static_engine_comparison_without_loading_packages(self):
+        _, installed = self.specdoc_fixture()
         status, result = self.invoke()
         self.assertEqual(status, 0)
         self.assertTrue(result["specdoc"]["same_engine_bytes"])
         self.assertEqual(result["specdoc"]["parsers"][0]["runtime_support"], "unknown")
-        (mcp / "node_modules/specdoc-cli").unlink()
-        installed = mcp / "node_modules/specdoc-cli"
+        installed.unlink()
         (installed / "lib/context").mkdir(parents=True)
         (installed / "package.json").write_text('{}')
         (installed / "lib/context/runtime.js").write_text("different engine\n")
         status, result = self.invoke()
         self.assertEqual(status, 1)
         self.assertIn("specdoc:shared-engine", result["missing_required"])
+
+    def test_matching_runtime_can_hide_changed_missing_and_extra_engine_files(self):
+        cli, installed = self.specdoc_fixture()
+        installed.unlink()
+        (cli / "lib/context/queries").mkdir()
+        (cli / "lib/context/queries/rust.scm").write_text("new query")
+        shutil.copytree(cli, installed)
+        (installed / "lib/context/queries/rust.scm").write_text("old query")
+        (installed / "lib/context/legacy.js").write_text("extra")
+        (cli / "lib/context/trace.js").write_text("missing")
+        status, result = self.invoke()
+        self.assertEqual(status, 1)
+        report = result["specdoc"]
+        self.assertEqual(report["cli"]["engine"]["sha256"], report["mcp"]["engine"]["sha256"])
+        self.assertFalse(report["same_engine_bytes"])
+        self.assertEqual(report["engine_differences"], [
+            "lib/context/legacy.js", "lib/context/queries/rust.scm", "lib/context/trace.js"])
+        self.assertIn("specdoc:shared-engine", result["missing_required"])
+        self.data["specdoc"]["require_mcp"] = False
+        self.assertEqual(self.invoke()[0], 0)
+
+    def test_unknown_engine_cannot_satisfy_required_mcp(self):
+        cli, installed = self.specdoc_fixture()
+        installed.unlink()
+        shutil.copytree(cli, installed)
+        for kind in ("link", "special", "oversized"):
+            with self.subTest(kind=kind):
+                path = installed / "lib/context/extra"
+                if kind == "link":
+                    path.symlink_to(self.tmp, target_is_directory=True)
+                elif kind == "special":
+                    os.mkfifo(path)
+                else:
+                    with path.open("wb") as stream:
+                        stream.truncate(32 * 1024 * 1024)
+                status, result = self.invoke()
+                path.unlink()
+                self.assertEqual(status, 1)
+                self.assertIsNone(result["specdoc"]["same_engine_bytes"])
+                self.assertIsNone(result["specdoc"]["engine_differences"])
+                self.assertIn("specdoc:shared-engine", result["missing_required"])
+
+    def test_path_cli_is_optional_and_never_executed(self):
+        cli, _ = self.specdoc_fixture()
+        marker = self.tmp / "executed"
+        binary = cli / "bin/specdoc.js"
+        binary.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        binary.chmod(0o755)
+        package = self.tmp / "installed"
+        shutil.copytree(cli, package)
+        launcher = self.tmp / "specdoc"
+        launcher.symlink_to(package / "bin/specdoc.js")
+        env = {"PATH": str(self.tmp) + os.pathsep + os.environ["PATH"]}
+        status, result = self.invoke(env=env)
+        self.assertEqual(status, 0)
+        report = result["specdoc"]["path_cli"]
+        self.assertTrue(report["same_cli_bytes"])
+        self.assertEqual(report["resolved"], str(launcher.resolve()))
+        (package / "lib/registry.js").write_text("different commands")
+        (package / "bin/specdoc.js").write_text(binary.read_text() + "# installed\n")
+        status, result = self.invoke(env=env)
+        self.assertEqual(status, 0)
+        self.assertFalse(result["specdoc"]["path_cli"]["same_cli_bytes"])
+        self.assertEqual(result["specdoc"]["path_cli"]["differences"], ["bin/specdoc.js", "lib/registry.js"])
+        launcher.unlink()
+        shutil.copy(binary, launcher)
+        status, result = self.invoke(env=env)
+        self.assertEqual(status, 0)
+        self.assertEqual(result["specdoc"]["path_cli"]["status"], "unknown")
+        self.assertIsNone(result["specdoc"]["path_cli"]["same_cli_bytes"])
+        self.assertFalse(marker.exists())
+
+    def test_missing_path_cli_does_not_block_selected_cli(self):
+        self.specdoc_fixture()
+        for command in ("git", "node"):
+            (self.tmp / command).symlink_to(shutil.which(command) or self.git)
+        status, result = self.invoke(env={"PATH": str(self.tmp)})
+        self.assertEqual(status, 0)
+        self.assertEqual(result["specdoc"]["path_cli"]["status"], "missing")
+        self.assertIsNone(result["specdoc"]["path_cli"]["same_cli_bytes"])
+
+    def test_optional_parsers_for_non_indexing_tasks(self):
+        cli, _ = self.specdoc_fixture()
+        self.data["specdoc"]["require_mcp"] = False
+        shutil.rmtree(cli / "node_modules")
+        status, result = self.invoke()
+        self.assertEqual(status, 1)
+        self.assertIn("specdoc:tree-sitter", result["missing_required"])
+        self.data["specdoc"]["require_parsers"] = False
+        status, result = self.invoke()
+        self.assertEqual(status, 0)
+        self.assertEqual([item["status"] for item in result["specdoc"]["parsers"]], ["missing", "missing"])
+        self.data["specdoc"]["require_parsers"] = 0
+        self.assertEqual(self.invoke()[0], 2)
+
+    def test_mcp_parser_resolution_uses_the_real_package_location(self):
+        cli, installed = self.specdoc_fixture()
+        self.data["specdoc"]["require_parsers"] = False
+        # A symlink to the CLI resolves dependencies at the CLI, even when
+        # the adapter has its own copies next to the link.
+        for name in ("tree-sitter", "tree-sitter-rust"):
+            adapter_parser = installed.parent / name
+            adapter_parser.mkdir()
+            (adapter_parser / "package.json").write_text('{"version":"2"}')
+        shutil.rmtree(cli / "node_modules/tree-sitter-rust")
+        status, result = self.invoke()
+        self.assertEqual(status, 1)
+        self.assertEqual(result["missing_required"], ["specdoc:mcp:tree-sitter-rust"])
+        parsers = result["specdoc"]["mcp"]["parsers"]
+        self.assertEqual([item["version"] for item in parsers], ["1", None])
+        # An installed copy resolves its nested dependency first, then hoisted ones.
+        installed.unlink()
+        shutil.copytree(cli, installed)
+        status, result = self.invoke()
+        self.assertEqual(status, 0)
+        parsers = result["specdoc"]["mcp"]["parsers"]
+        self.assertEqual([item["version"] for item in parsers], ["1", "2"])
+        self.assertTrue(all(item["runtime_support"] == "unknown" for item in parsers))
+        shutil.rmtree(installed / "node_modules/tree-sitter")
+        shutil.rmtree(installed.parent / "tree-sitter")
+        status, result = self.invoke()
+        self.assertEqual(status, 1)
+        self.assertEqual(result["missing_required"], ["specdoc:mcp:tree-sitter"])
+        self.data["specdoc"]["require_mcp"] = False
+        self.assertEqual(self.invoke()[0], 0)
+
+    def test_malformed_parser_metadata_only_blocks_required_consumers(self):
+        cli, _ = self.specdoc_fixture()
+        (cli / "node_modules/tree-sitter/package.json").write_text("{")
+        self.data["specdoc"].update(require_parsers=False, require_mcp=False)
+        status, result = self.invoke()
+        self.assertEqual(status, 0)
+        for consumer in (result["specdoc"], result["specdoc"]["mcp"]):
+            self.assertEqual(consumer["parsers"][0]["status"], "missing")
+            self.assertIn("error", consumer["parsers"][0])
+        self.data["specdoc"]["require_parsers"] = True
+        status, result = self.invoke()
+        self.assertEqual(status, 1)
+        self.assertEqual(result["missing_required"], ["specdoc:tree-sitter"])
 
     def write_manifest(self, value):
         value = {k: v for k, v in value.items() if k != "id"}

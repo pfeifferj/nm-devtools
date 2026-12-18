@@ -4,9 +4,13 @@ NetworkManager and nmstate development tooling: test VM wrappers, the testvm
 agent skill, libvirt definitions, and the containerized NM release process.
 Assumes a Linux host with libvirt/qemu; the guests are Fedora and CentOS Stream.
 
-Use `nm-tools list` or `nm-tools search "executor cancellation"` to find a check.
-`nm-tools doctor --config FILE` inspects selected checkouts and prerequisites.
-See [tool discovery](docs/tools.md) for commands and configuration.
+Use the [netfyr workflow](skills/netfyr/SKILL.md) to select the project's
+merged requirements and the [SpecDoc skill](skills/specdoc/SKILL.md) to
+choose CLI, MCP or HTTP. For executable checks, start with
+`nm-tools --netfyr /path/to/netfyr search "core shell" --json`.
+Use `nm-tools doctor --config /absolute/workspace.json --json` to compare
+selected checkouts, CLI and MCP copies and local prerequisites.
+See [tool discovery](docs/tools.md) for the configuration and evidence limits.
 
 ## Layout
 
@@ -29,7 +33,9 @@ See [tool discovery](docs/tools.md) for commands and configuration.
 | `skills/testvm/` | agent skill documenting the VM workflow |
 | `skills/transitions/` | agent skill for authoring transition cases and reading the corpus |
 | [skills/network-diagnostics/](skills/network-diagnostics/SKILL.md) | choose native checks or sos evidence and interpret network findings |
-| [skills/netfyr/](skills/netfyr/SKILL.md) | netfyr requirements, SpecDoc context graph and read API, contribution rules |
+| [skills/specdoc/](skills/specdoc/SKILL.md) | CLI, MCP and HTTP selection, context, guarded edits and review |
+| [skills/netfyr/](skills/netfyr/SKILL.md) | project selection, governing requirements, contributions and test choice |
+| [skills/netfyr-tui-design/](skills/netfyr-tui-design/SKILL.md), [skills/netfyr-web-design/](skills/netfyr-web-design/SKILL.md) | shared terminal and web interface contracts |
 | [skills/netfyr-bugs/](skills/netfyr-bugs/SKILL.md) | netfyr bug reproduction, requirement lookup, and regression fixes |
 | [skills/netfyr-review/](skills/netfyr-review/SKILL.md) | netfyr PR review against specs, revision history, and runtime evidence |
 | `vm/nm-*.xml.in` | libvirt domain templates; render with `bin/render-vm-xml` |
@@ -73,17 +79,19 @@ to `.xml.in` before rendering.
   `nm-transitions`, `net-diagnose`).
 - Add `nm-tools` by putting this checkout's `bin/` on `PATH` or symlinking the
   executable. If copying it, set `NM_DEVTOOLS` to the checkout containing its
-  `tools/oracles.json`. Discovery needs Python 3.9+ and no VM or network access.
+  `tools/oracles.json` and `tools/workspace_doctor.py`. The same checkout supplies
+  both files for a copied `vm-test` when retaining a manifest with `-m` and `-r`.
+  Discovery needs Python 3.9+ and no VM or network access.
 - The scripts ssh to per-domain aliases (`nm-vm`, `gnome-vm`, `c9-vm`, `c10-vm`, `c11-vm`).
   Add matching `~/.ssh/config` entries with `User root` and the domain IPs from
   [docs/vms.md](docs/vms.md).
 - `release/release-container.sh` wraps NetworkManager's own
   `contrib/fedora/rpm/release.sh`; point `NM_SRC` at your NM checkout.
-- Everything under `skills/` is an agent skill; install them wherever your agent loads
-  skills from.
-- The netfyr skills use SpecDoc's [context graph](https://specdoc.josie.cloud/context-graph/)
-  and [read API](https://specdoc.josie.cloud/api/). See
-  [SpecDoc access](skills/netfyr/references/specdoc.md) for setup and query guidance.
+- Link the desired skill directories from one checkout so their references,
+  sibling skills and docs resolve together. Include `specdoc` and `netfyr`
+  alongside `netfyr-bugs` and `netfyr-review`. See
+  [netfyr SpecDoc access](skills/netfyr/references/specdoc.md) for board and
+  editor origins, project namespaces and optional read-only MCP configuration.
 - `nm-transitions` needs no VM and no root, only unprivileged user namespaces.
 - `nm-tui-drive` needs no VM and no root either; point `NM_SRC` at a built NM checkout.
 - `net-diagnose` needs Python 3.9+ and benefits from iproute2 and the installed

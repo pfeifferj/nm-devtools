@@ -5,6 +5,11 @@ description: Build or review netfyr web interfaces using the shared web componen
 
 # netfyr web design
 
+For Cockpit feature requirements use the [netfyr workflow](../netfyr/SKILL.md)
+with namespace and publication repository `netfyr/cockpit`. Resolve core
+dependencies in `netfyr/specs`. Do not apply Cockpit policy to the website,
+design library or standalone SpecDoc product.
+
 Locate the target application and the selected `netfyr-design` checkout in the
 workspace. Read their `AGENTS.md` files; ask for the design checkout if it cannot
 be found. Paths below are relative to that checkout, not the installed skill.

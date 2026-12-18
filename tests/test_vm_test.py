@@ -160,6 +160,21 @@ class VmTestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 3)
         self.assertFalse(marker.exists())
 
+    def test_catalog_restricts_manifest_linkage_to_guest_checks(self):
+        manifest, _ = self.task_manifest()
+        self.guest.mkdir()
+        for oracle in ("core.rust", "unknown.oracle", "engine.acceptance"):
+            with self.subTest(oracle=oracle):
+                self.out = self.tmp / oracle
+                result = self.run_vm_test("-s", "none", "-m", str(manifest), "-r", oracle, "--", str(self.exe))
+                if oracle == "engine.acceptance":
+                    self.assertEqual(result.returncode, 3, result.stderr)
+                    self.assertEqual(self.meta()["oracle_id"], oracle)
+                else:
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("manifest preflight", result.stderr)
+                    self.assertFalse(self.log.exists())
+
     def test_bad_manifest_fails_before_any_vm_contact(self):
         manifest, _ = self.task_manifest()
         manifest.write_text("{}")
