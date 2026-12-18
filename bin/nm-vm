@@ -21,13 +21,8 @@
 set -euo pipefail
 
 DOMAIN="${TESTVM_DOMAIN:-nm-rawhide}"
-case "$DOMAIN" in
-  nm-rawhide-gnome) HOST=gnome-vm ;;
-  nm-c10s) HOST=c10-vm ;;
-  nm-c11s) HOST=c11-vm ;;
-  nm-c9s) HOST=c9-vm ;;
-  *) HOST=nm-vm ;;
-esac
+testvm() { TESTVM_CALLER_PID="$PPID" "$(dirname "$(readlink -f "$0")")/testvm" -d "$DOMAIN" "$@"; }
+HOST=$(testvm host)
 SRC=/mnt/nmsrc
 BUILD=/root/nm-build
 MESON_OPTS=(-Ddocs=false -Dmore_asserts=auto --prefix=/usr --sysconfdir=/etc --localstatedir=/var)
@@ -36,7 +31,7 @@ sh() { ssh "$HOST" "$@"; }
 
 case "${1:-}" in
   ssh|status|console|view|"") ;;
-  *) testvm -d "$DOMAIN" claim "nm-vm $1" ;;
+  *) testvm claim "nm-vm $1" ;;
 esac
 
 check_source() {

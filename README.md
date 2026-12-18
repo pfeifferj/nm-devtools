@@ -82,7 +82,9 @@ to `.xml.in` before rendering.
   `tools/oracles.json` and `tools/workspace_doctor.py`. The same checkout supplies
   both files for a copied `vm-test` when retaining a manifest with `-m` and `-r`.
   Discovery needs Python 3.9+ and no VM or network access.
-- The scripts ssh to per-domain aliases (`nm-vm`, `gnome-vm`, `c9-vm`, `c10-vm`, `c11-vm`).
+- Keep `testvm` beside `nm-vm`, `nmstate-vm` and `vm-test` when copying them.
+  They use its domain map and reject unknown domains before contacting a guest.
+  The SSH aliases are `nm-vm`, `gnome-vm`, `c9-vm`, `c10-vm` and `c11-vm`.
   Add matching `~/.ssh/config` entries with `User root` and the domain IPs from
   [docs/vms.md](docs/vms.md).
 - `release/release-container.sh` wraps NetworkManager's own

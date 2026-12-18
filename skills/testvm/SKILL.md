@@ -37,9 +37,8 @@ MAC, a pinned DHCP IP, and an ssh alias, so they run concurrently.
 - Root, key auth via `~/.ssh/id_ed25519`. IPs are pinned via `ip-dhcp-host`
   entries in the `nmtest` network.
 - Each active VM has a `baseline-known-good` snapshot for fast rollback.
-- Drive the CentOS VMs through the same wrappers: `TESTVM_DOMAIN=nm-c9s nm-vm build`,
-  `testvm -d nm-c9s rollback`, etc. A host-built `nmstatectl` may not run on Stream's
-  older glibc; build nmstate in-VM there if `nmstate-vm deploy` fails at runtime.
+- Use the same domain for the wrapper and rollback, for example
+  `TESTVM_DOMAIN=nm-c9s nmstate-vm deploy` and `testvm -d nm-c9s rollback`.
 
 ## testvm (VM lifecycle, tool-agnostic)
 
@@ -97,15 +96,20 @@ missing.
 
 ### One session per domain
 
-Several sessions can share the host, so a domain carries a lease naming the
-session using it. `testvm up|down|rollback|snapshot` and every `nm-vm` and
-`nmstate-vm` command that changes the guest take the lease on the way in and
-fail while another live session holds it; `testvm status` and `testvm domains`
-show who. Run `testvm claim "<what you are doing>"` before a long ssh-driven
-test so the notice says something useful, and `testvm release` when done. If a
-claim fails because another session holds the domain, do not set
-`TESTVM_FORCE=1` on your own: pick another domain or tell the user. A lease
-whose session has exited is taken over, with a notice on stderr.
+Run related commands in one long-lived shell or agent. The three wrappers
+use the same caller as `testvm`. For shells the default owner is
+`user@host:pid`. An explicit `TESTVM_OWNER` takes precedence over the Claude
+session ID and Codex thread ID. Only share an owner intentionally. Coordinate
+separately across accounts or different `XDG_RUNTIME_DIR` directories.
+
+Guest-changing commands claim the domain. Before driving a guest manually,
+run `testvm claim "reason"`. Check `testvm status` or `testvm domains` for
+the holder. Another live session blocks use. Pick another domain or tell
+the user. Do not set `TESTVM_FORCE=1` on your own. Run `testvm release`
+when done. A running wrapper retains the lease through cleanup even if its
+caller exits. A lease is stale once neither process matches its recorded PID
+and start time. Older leases rely on PID liveness alone. Inspect lock or
+metadata errors before retrying.
 
 ### Fix the clock after a rollback, before any dnf
 
@@ -130,28 +134,31 @@ the test itself depends on.
 
 ## nmstate-vm (build + deploy + apply nmstate)
 
-`~/.local/bin/nmstate-vm`. A host-built `nmstatectl` usually runs on Fedora
-as-is, so deploy is just `cargo build` + `scp` (no in-VM build).
+Set `NMSTATE_REPO` to the host checkout for Rawhide builds and for looking
+up examples on any domain. On Stream 9/10, `nmstate-vm` builds inside the
+guest to match its glibc. It mounts the writable `NMSTATE_SRC` configured
+in the domain XML at `/mnt/nmstate`. Check that both paths select the intended
+checkout. See [provisioning](../../docs/provisioning.md).
 
 ```
-nmstate-vm build           # cargo build --release nmstatectl on the host
-nmstate-vm deploy          # build + scp to the VM's /usr/local/bin, print version
+nmstate-vm build           # build nmstatectl for the selected domain
+nmstate-vm deploy          # build and install in the guest's /usr/local/bin
 nmstate-vm apply <state>   # apply a YAML: a local path or a name in nmstate/examples/
 nmstate-vm show [iface]    # nmstatectl show on the VM
 nmstate-vm status          # deployed nmstatectl version
 nmstate-vm test [args]     # deploy + run tests/integration in the VM; args go to pytest
 ```
 
-`apply` resolves `<state>` as a literal path, else `examples/<state>`, else
-`examples/<state>.yml` (repo at `~/rh-src/nmstate`). The repo ships ~50 example
-states (bonds, bridges, VLANs, routes, DNS, SR-IOV, ipsec).
+`apply` tries the literal path, then `examples/<state>` and
+`examples/<state>.yml` in the host checkout.
 
-`test` builds the whole workspace (the python binding dlopens `libnmstate.so.2`),
-deploys binary + clib, rsyncs `tests/` and the binding to the VM's
-`~/nmstate-tests/`, installs pytest if missing, and runs
-`pytest tests/integration` there. Filter with the usual markers/args:
-`-k <expr>`, `-m kernel`, `-m tier1`, `-x`. Tests mutate network state; run
-them on a snapshot you can roll back.
+`test` builds the workspace, installs `nmstatectl` and `libnmstate.so.2`,
+and runs `pytest tests/integration` in the guest. Rawhide copies the suite
+and bindings to `~/nmstate-tests/`. Stream runs from the mounted checkout
+with build outputs under `rust/vm-target/<domain>/`. Filter with
+`-k <expr>`, `-m kernel` or `-m tier1`. Take a snapshot before changing
+guest networking. Rollback does not undo writes to the shared host checkout,
+including build outputs.
 
 ## nm-vm (build + deploy NetworkManager)
 

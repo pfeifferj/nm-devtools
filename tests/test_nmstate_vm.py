@@ -1,6 +1,7 @@
 """CLI routing tests; no guest or source checkout required."""
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ class NmstateVmTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)
-        for name in ("ssh", "testvm", "cargo", "scp"):
+        for name in ("ssh", "cargo", "scp", "rsync"):
             stub = self.path / name
             stub.write_text(
                 "#!/usr/bin/env bash\n"
@@ -29,6 +30,7 @@ class NmstateVmTest(unittest.TestCase):
         self.script = self.path / "remote"
         self.env = dict(os.environ, PATH=f"{self.path}:{os.environ['PATH']}",
                         CALL_LOG=str(self.log), SSH_INPUT=str(self.script),
+                        XDG_RUNTIME_DIR=str(self.path), TESTVM_OWNER="routing-test",
                         NMSTATE_REPO="/nonexistent/nmstate")
 
     def run_script(self, domain, *args):
@@ -45,17 +47,31 @@ class NmstateVmTest(unittest.TestCase):
                     result = self.run_script(domain, action, *args)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     calls = self.log.read_text()
-                    self.assertIn(f"testvm -d {domain} claim nmstate-vm {action}", calls)
+                    lease = self.path / "testvm" / f"{domain}.lease"
+                    self.assertIn(f"reason=nmstate-vm {action}", lease.read_text().splitlines())
                     self.assertIn(f"ssh {host} mkdir -p /mnt/nmstate", calls)
                     self.assertIn("mount -t virtiofs nmstate /mnt/nmstate", calls)
-                    self.assertIn(f"ssh {host} cd /mnt/nmstate && CARGO_TARGET_DIR=/mnt/nmstate/rust/vm-target cargo build", calls)
+                    target = f"/mnt/nmstate/rust/vm-target/{domain}"
+                    self.assertIn(f"ssh {host} cd /mnt/nmstate && CARGO_TARGET_DIR={target} cargo build", calls)
                     self.assertNotIn("/root/nmstate-target", calls)
                     self.assertNotIn("\ncargo ", calls)
                     self.assertNotIn("\nscp ", calls)
                     if action == "test":
                         self.assertIn("pytest tests/integration -k foo", calls)
-                    if action == "deploy":
-                        self.assertIn("install -m755 /mnt/nmstate/rust/vm-target/release/nmstatectl", calls)
+                        self.assertIn(f"install -m755 {target}/release/libnmstate.so ", calls)
+                    if action in ("deploy", "test"):
+                        self.assertIn(f"install -m755 {target}/release/nmstatectl ", calls)
+
+    def test_default_pytest_selection_has_no_empty_path(self):
+        (self.path / "rust").mkdir()
+        self.env["NMSTATE_REPO"] = str(self.path)
+        for domain in ("nm-rawhide", "nm-c9s", "nm-c10s"):
+            with self.subTest(domain=domain):
+                self.log.unlink(missing_ok=True)
+                result = self.run_script(domain, "test")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                command = shlex.split(self.log.read_text().splitlines()[-1])
+                self.assertEqual(command[command.index("pytest") + 1:], ["tests/integration"])
 
     def test_deps_is_not_a_command(self):
         result = self.run_script("nm-c9s", "deps")

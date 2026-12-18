@@ -29,7 +29,7 @@
 #
 # up/down/rollback/snapshot claim the domain first and refuse while another
 # live session holds it. The lease names the session ($TESTVM_OWNER, else
-# $CLAUDE_CODE_SESSION_ID, else $CODEX_THREAD_ID, else user@host); a lease
+# $CLAUDE_CODE_SESSION_ID, else $CODEX_THREAD_ID, else user@host:pid); a lease
 # whose pid is gone is taken over. TESTVM_FORCE=1 overrides.
 set -euo pipefail
 
@@ -42,20 +42,20 @@ if [ "${1:-}" = "-d" ]; then DOMAIN="$2"; shift 2; fi
 
 host_for() {
   case "$1" in
+    nm-rawhide) echo nm-vm ;;
     nm-rawhide-gnome) echo gnome-vm ;;
     nm-c10s) echo c10-vm ;;
     nm-c11s) echo c11-vm ;;
     nm-c9s) echo c9-vm ;;
-    *) echo nm-vm ;;
+    *) echo "unknown testvm domain: $1" >&2; return 1 ;;
   esac
 }
 HOST=$(host_for "$DOMAIN")
+if [ "${1:-}" = host ]; then echo "$HOST"; exit 0; fi
 SSH_WAIT=(ssh -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
 
-case "$DOMAIN" in */*|.*|"") echo "bad domain name: $DOMAIN" >&2; exit 1 ;; esac
 LEASE_DIR="${XDG_RUNTIME_DIR:?needed for the domain lease}/testvm"
 LEASE="$LEASE_DIR/$DOMAIN.lease"
-ME="${TESTVM_OWNER:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-$(id -un)@$HOSTNAME}}}"
 
 # The pid of the session, not this shell: each Bash call from an agent is a
 # new process, but the agent itself stays up for the lease's lifetime. Codex
@@ -69,11 +69,29 @@ session_pid() {
       # comm may contain spaces; the ppid is the second field after it
       p=$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f2)
     done
-    p=$PPID
   fi
-  echo "$p"
+  # Wrappers exit between commands. Keep their caller as the session.
+  echo "${TESTVM_CALLER_PID:-$PPID}"
 }
 MY_PID=$(session_pid)
+ME="${TESTVM_OWNER:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-$(id -un)@$HOSTNAME:$MY_PID}}}"
+
+process_start() {
+  # Empty output means the process exited. Other read errors block takeover.
+  local stat
+  local -a fields
+  [[ $1 =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ -d /proc/$1 ]] || return 0
+  if ! stat=$(<"/proc/$1/stat") 2>/dev/null; then
+    [[ ! -d /proc/$1 ]]
+    return
+  fi
+  # Field 22 is the start time in ticks. The parenthesized name can contain spaces.
+  read -r -a fields <<< "${stat##*) }"
+  [[ ${fields[19]:-} =~ ^[0-9]+$ ]] || return 1
+  [[ ${fields[0]} != Z ]] || return 0
+  echo "${fields[19]}"
+}
 
 # "undefined" only when libvirt answered and the domain does not exist; a
 # connection or permission failure is printed and reported as "error".
@@ -106,7 +124,7 @@ with_progress() {
   wait "$pid"
 }
 
-lease_get() { sed -n "s/^$1=//p" "$LEASE" 2>/dev/null; }
+lease_get() { sed -n "s/^$1=//p" "$LEASE"; }
 
 lease_line() {
   if [ -e "$LEASE" ]; then
@@ -116,28 +134,64 @@ lease_line() {
   fi
 }
 
-lease_blocked() {
-  [ -e "$LEASE" ] || return 1
-  [ "$(lease_get owner)" != "$ME" ] || return 1
-  [ "${TESTVM_FORCE:-}" != 1 ] || return 1
-  # kill -0 fails with EPERM on another user's live process; /proc does not.
-  # ponytail: pid existence only; compare /proc/pid/stat start time if reuse bites
-  local pid; pid=$(lease_get pid)
-  if [ -z "$pid" ] || [ ! -d "/proc/$pid" ]; then
-    echo "$DOMAIN: stale lease from $(lease_get owner) (pid gone), taking over" >&2
+lease_available() {
+  local owner pid start current since worker
+  [ -e "$LEASE" ] || return 0
+  [ "${TESTVM_FORCE:-}" != 1 ] || return 0
+  owner=$(lease_get owner) || return 1
+  pid=$(lease_get pid) || return 1
+  start=$(lease_get start) || return 1
+  worker=$(lease_get worker) || return 1
+  since=$(lease_get since) || return 1
+  if [[ -z $owner || ! $pid =~ ^[1-9][0-9]*$ || ! $since =~ ^[0-9]+$ ||
+        ( -n $worker && ! $worker =~ ^[1-9][0-9]*:[0-9]+$ ) ||
+        ( -n $start && ! $start =~ ^[0-9]+$ ) ]]; then
+    echo "$DOMAIN: cannot determine lease holder from $LEASE" >&2
     return 1
   fi
-  echo "$DOMAIN $(lease_line)" >&2
-  return 0
+  current=$(process_start "$pid") || return 1
+  # Older leases only recorded the pid.
+  if [[ -z $current || ( -n $start && $start != "$current" ) ]]; then
+    # A detached wrapper can still be mutating the guest or rolling back.
+    current=''
+    if [[ -n $worker ]]; then
+      current=$(process_start "${worker%:*}") || return 1
+    fi
+    if [[ -z $current || $current != "${worker#*:}" ]]; then
+      echo "$DOMAIN: stale lease from $owner, taking over" >&2
+      return 0
+    fi
+    if [[ ${worker%:*} != "$PPID" ]]; then
+      echo "$DOMAIN $(lease_line)" >&2
+      return 1
+    fi
+    MY_PID=$PPID
+  fi
+  if [ "$owner" != "$ME" ]; then
+    echo "$DOMAIN $(lease_line)" >&2
+    return 1
+  fi
+  LEASE_SINCE=$since
 }
 
 # The reason is the last thing done to the domain through the wrappers;
 # since is when this session took it.
 lease_write() {
-  local since
-  since=$(date +%s)
-  [ "$(lease_get owner)" != "$ME" ] || since=$(lease_get since)
-  printf 'owner=%s\npid=%s\nsince=%s\nreason=%s\n' "$ME" "$MY_PID" "$since" "${1//$'\n'/ }" > "$LEASE.$$"
+  local pid=$MY_PID start since worker=''
+  [[ $ME != *$'\n'* ]] || { echo "invalid multiline lease owner" >&2; return 1; }
+  if [[ -n ${TESTVM_CALLER_PID:-} ]]; then
+    worker=$(process_start "$PPID") || return 1
+    [[ -n $worker ]] || return 1
+  fi
+  start=$(process_start "$pid") || return 1
+  if [[ -z $start ]]; then
+    [[ -n $worker ]] || return 1
+    pid=$PPID
+    start=$worker
+  fi
+  since=${LEASE_SINCE:-$(date +%s)} || return 1
+  printf 'owner=%s\npid=%s\nstart=%s\nworker=%s\nsince=%s\nreason=%s\n' \
+    "$ME" "$pid" "$start" "${worker:+$PPID:$worker}" "$since" "${1//$'\n'/ }" > "$LEASE.$$" || return 1
   mv -f "$LEASE.$$" "$LEASE"
 }
 
@@ -145,12 +199,13 @@ lease_write() {
 # other sessions' claims.
 claim() {
   mkdir -p "$LEASE_DIR"
-  ( flock 9; lease_blocked && exit 1; lease_write "$1" ) 9>"$LEASE.lock" || exit 1
+  local LEASE_SINCE=
+  ( flock 9 && lease_available && lease_write "$1" ) 9>"$LEASE.lock"
 }
 
 release() {
   [ -e "$LEASE" ] || return 0
-  ( flock 9; lease_blocked && exit 1; rm -f "$LEASE" ) 9>"$LEASE.lock" || exit 1
+  ( flock 9 && lease_available && rm -f "$LEASE" ) 9>"$LEASE.lock"
 }
 
 wait_ssh() {
@@ -230,10 +285,6 @@ claim)
 
 release)
   release
-  ;;
-
-host)
-  echo "$HOST"
   ;;
 
 wait)

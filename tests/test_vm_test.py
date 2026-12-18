@@ -13,7 +13,7 @@ VM_TEST = ROOT / "bin" / "vm-test"
 # The guest is the local machine: ssh and scp act on local paths under the
 # test's temporary directory, and testvm only logs what it was asked to do.
 FAKES = {
-    "testvm": '#!/bin/sh\necho "$*" >> "$FAKE_LOG"\n[ "$1" != host ] || echo guest\n',
+    "testvm": '#!/bin/sh\nif [ "$1" = host ]; then echo guest; exit 0; fi\necho "$*" >> "$FAKE_LOG"\n',
     "ssh": '#!/bin/sh\nwhile [ "$1" != guest ]; do shift; done\nshift\nexec sh -c "$*"\n',
     "scp": '#!/bin/sh\ncp -p "$3" "${4#guest:}"\n[ -z "$FAKE_CORRUPT" ] || echo x >> "${4#guest:}"\n',
     "timedatectl": "#!/bin/sh\n",
@@ -110,7 +110,7 @@ class VmTestTest(unittest.TestCase):
         self.assertEqual(r.returncode, 3)
         rollbacks = [c for c in self.calls() if c.startswith("rollback")]
         self.assertEqual(rollbacks, ["rollback snap"])
-        self.assertIn("claim", self.calls()[1])
+        self.assertEqual(self.calls()[0].split()[0], "claim")
 
     def task_manifest(self):
         value = {"schemaVersion": 1, "kind": "specdoc-task-context",

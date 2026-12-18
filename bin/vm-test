@@ -33,7 +33,7 @@ DOMAIN="${TESTVM_DOMAIN:-nm-rawhide}"
 export TESTVM_DOMAIN="$DOMAIN"
 # The testvm beside this script, which has the subcommands used here, rather
 # than whichever checkout's copy is first on PATH.
-testvm() { "$(dirname "$(readlink -f "$0")")/testvm" "$@"; }
+testvm() { TESTVM_CALLER_PID="$PPID" "$(dirname "$(readlink -f "$0")")/testvm" "$@"; }
 TOOLS="${NM_DEVTOOLS:-$(dirname "$(readlink -f "$0")")/..}/tools"
 SNAP=baseline-known-good
 PKGS=() FILES=() EVIDENCE=() OUT="" KEEP=0
@@ -57,6 +57,7 @@ shift $((OPTIND - 1))
 [ "${1:-}" != -- ] || shift
 [ $# -gt 0 ] || usage
 
+HOST=$(testvm host) || exit 2
 OUT="${OUT:-${XDG_STATE_HOME:-$HOME/.local/state}/vm-test/$DOMAIN-$(date -u +%Y%m%dT%H%M%SZ)}"
 if ! mkdir -p -- "$(dirname -- "$OUT")" || ! mkdir -- "$OUT"; then
   echo "vm-test: choose a new evidence directory: $OUT" >&2
@@ -103,7 +104,6 @@ except (ImportError, OSError, ValueError, TypeError) as error:
 PY
 fi
 
-HOST=$(testvm host)
 meta domain "$DOMAIN"
 meta snapshot "$SNAP"
 meta command "$(q "$@")"

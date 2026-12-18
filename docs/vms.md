@@ -19,14 +19,26 @@ the snapshot, so rollback does not restore the host NetworkManager checkout.
 
 ## Leases
 
-A domain in use carries a lease at `$XDG_RUNTIME_DIR/testvm/<domain>.lease`
-naming the session (`$TESTVM_OWNER`, else `$CLAUDE_CODE_SESSION_ID`, else
-Codex's `$CODEX_THREAD_ID`, else user@host), its pid (`$CLAUDE_PID`, the
-`codex` ancestor process, else the caller), and what it is doing. `testvm up|down|rollback|snapshot`
-and every `nm-vm` and `nmstate-vm` command that changes the guest claim it
-first and fail while another live session holds it. `testvm claim [why]` and `testvm release` manage
-it by hand; `testvm status` and `testvm domains` show it. A lease whose pid is
-gone is taken over; `TESTVM_FORCE=1` overrides a live one.
+Run `testvm claim [why]` before manual changes and `testvm release` when done.
+`testvm up|down|rollback|snapshot`, `vm-test` and guest-changing commands in
+`nm-vm` and `nmstate-vm` claim the domain first. `testvm status` and
+`testvm domains` show the holder. Coordinate across login accounts because
+leases only cover callers sharing `$XDG_RUNTIME_DIR/testvm/<domain>.lease`.
+
+The owner defaults to `user@host:pid` for the calling shell. All three
+wrappers use the same caller as a direct `testvm` command. An explicit
+`TESTVM_OWNER` takes precedence over `CLAUDE_CODE_SESSION_ID` and
+`CODEX_THREAD_ID`. Use distinct owner names for independent sessions.
+The lease tracks `CLAUDE_PID`, a Codex ancestor when available, or the
+caller. Run related commands from one long-lived shell or agent.
+
+Another live owner blocks a claim or release. A lease records the session
+and the active wrapper with their process start times. If the caller exits,
+the wrapper retains the lease through cleanup. Once both processes exit the
+lease is stale. Older leases without start times use PID liveness alone.
+If the lock fails or owner metadata is unreadable,
+inspect the runtime directory before retrying. `TESTVM_FORCE=1` overrides
+the owner check.
 
 `testvm domains` and `status` report a domain as `undefined` only when
 libvirt answers that it does not exist; a connection or permission failure

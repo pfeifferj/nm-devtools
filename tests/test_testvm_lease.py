@@ -34,13 +34,13 @@ class LeaseTest(unittest.TestCase):
             env["TESTVM_OWNER"] = owner
         env.update(overrides)
         return subprocess.run(
-            [TESTVM, "-d", "dom", *args], env=env, capture_output=True, text=True
+            [TESTVM, "-d", "nm-rawhide", *args], env=env, capture_output=True, text=True
         )
 
     def lease(self):
         return dict(
             line.split("=", 1)
-            for line in Path(self.tmp.name, "testvm", "dom.lease").read_text().splitlines()
+            for line in Path(self.tmp.name, "testvm", "nm-rawhide.lease").read_text().splitlines()
         )
 
     def test_second_session_is_refused(self):
@@ -51,7 +51,7 @@ class LeaseTest(unittest.TestCase):
 
     def test_owner_reclaims_and_releases(self):
         self.run_as("a", "claim", "first")
-        lease = Path(self.tmp.name, "testvm", "dom.lease")
+        lease = Path(self.tmp.name, "testvm", "nm-rawhide.lease")
         lease.write_text(re.sub(r"since=\d+", "since=1", lease.read_text()))
         self.assertEqual(self.run_as("a", "claim", "second").returncode, 0)
         self.assertEqual(self.lease()["reason"], "second")
@@ -61,11 +61,108 @@ class LeaseTest(unittest.TestCase):
         self.assertEqual(self.run_as("a", "release").returncode, 0)
         self.assertEqual(self.run_as("b", "claim").returncode, 0)
 
+    def shell_env(self):
+        return dict(PATH=f"{self.tmp.name}:{os.environ['PATH']}", HOME=self.tmp.name,
+                    XDG_RUNTIME_DIR=self.tmp.name, VIRSH_MARK=str(self.mark))
+
     def test_dead_session_is_taken_over(self):
-        dead = subprocess.run(["sh", "-c", "echo $$"], capture_output=True, text=True)
-        self.run_as("a", "claim", CLAUDE_PID=dead.stdout.strip())
+        subprocess.run(["bash", "-c", '"$1" claim && true', "bash", TESTVM],
+                       env=self.shell_env(), check=True)
+        self.assertFalse(Path("/proc", self.lease()["pid"]).exists())
         self.assertEqual(self.run_as("b", "claim").returncode, 0)
         self.assertEqual(self.lease()["owner"], "b")
+
+    def test_shell_lease_survives_wrappers_and_blocks_another_shell(self):
+        env = self.shell_env()
+        for name in ("ssh", "scp"):
+            stub = Path(self.tmp.name, name)
+            stub.write_text("#!/bin/sh\nexit 0\n")
+            stub.chmod(0o755)
+        state = Path(self.tmp.name, "state.yml")
+        state.touch()
+        subprocess.run([TESTVM, "claim"], env=env, check=True)
+        original = self.lease()
+        self.assertEqual(original["pid"], str(os.getpid()))
+        for tool, args in (("nm-vm", ["build"]), ("nmstate-vm", ["apply", state]),
+                           ("vm-test", ["-s", "none", "--", "true"])):
+            with self.subTest(tool=tool):
+                subprocess.run([TESTVM.with_name(tool), *args], env=env, check=True,
+                               capture_output=True)
+                for key in ("owner", "pid", "start", "since"):
+                    self.assertEqual(self.lease()[key], original[key])
+        for action in ("claim", "release"):
+            result = subprocess.run(["bash", "-c", '"$1" "$2" && true', "bash", TESTVM, action],
+                                    env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+        subprocess.run([TESTVM, "release"], env=env, check=True)
+
+    def test_pid_reuse_and_legacy_leases(self):
+        self.assertEqual(self.run_as("a", "claim").returncode, 0)
+        path = Path(self.tmp.name, "testvm", "nm-rawhide.lease")
+        current = path.read_text()
+        path.write_text(re.sub(r"start=\d+\n", "", current))
+        self.assertNotEqual(self.run_as("b", "claim").returncode, 0)
+        path.write_text(re.sub(r"start=\d+", "start=1", current))
+        self.assertEqual(self.run_as("b", "claim").returncode, 0)
+        self.assertEqual(self.lease()["owner"], "b")
+
+    def test_detached_vm_test_keeps_the_lease_through_rollback(self):
+        # Let the launching shell exit while the fake guest is paused.
+        root = Path(self.tmp.name)
+        env = self.shell_env()
+        env["TESTVM_DOMAIN"] = "nm-rawhide"
+        ssh = root / "ssh"
+        ssh.write_text("""#!/bin/sh
+case "$*" in
+  *"command -v"*) exit 0 ;;
+  *guest-barrier*)
+    touch "$HOME/running"
+    for n in $(seq 1 250); do
+      test ! -f "$HOME/finish" || exit 0
+      sleep 0.02
+    done
+    exit 1 ;;
+esac
+""")
+        ssh.chmod(0o755)
+        (root / "virsh").write_text('#!/bin/sh\necho "$*" >> "$VIRSH_MARK"\n')
+        shell = '''"$@" &
+for n in $(seq 1 250); do
+  test ! -f "$HOME/running" || exit 0
+  sleep 0.02
+done
+exit 1'''
+        with subprocess.Popen(["bash", "-c", shell, "launcher", TESTVM.with_name("vm-test"),
+                               "-o", root / "out", "--", "guest-barrier"],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as launcher:
+            self.assertEqual(launcher.wait(timeout=10), 0)
+            other = self.run_as("other", "claim")
+            (root / "finish").touch()
+            _, errors = launcher.communicate(timeout=10)
+        self.assertNotEqual(other.returncode, 0)
+        self.assertEqual(self.mark.read_text().count("snapshot-revert"), 2, errors)
+        self.assertEqual(self.run_as("other", "claim").returncode, 0)
+
+    def test_vm_test_rejects_unknown_domain_before_allocating_evidence(self):
+        root = Path(self.tmp.name)
+        env = dict(self.shell_env(), TESTVM_DOMAIN="nm-c10")
+        for flags in ([], ["-m", root / "missing", "-r", "backend.acceptance"]):
+            with self.subTest(flags=flags):
+                result = subprocess.run([TESTVM.with_name("vm-test"), "-o", root / "evidence",
+                                         *flags, "--", "true"], env=env, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse((root / "evidence").exists())
+                self.assertFalse((root / "testvm").exists())
+                self.assertFalse(self.mark.exists())
+
+    def test_invalid_lease_metadata_blocks_mutations(self):
+        self.assertEqual(self.run_as("a", "claim").returncode, 0)
+        path = Path(self.tmp.name, "testvm", "nm-rawhide.lease")
+        damaged = "owner=a\npid=\n"
+        path.write_text(damaged)
+        for action in ("claim", "release"):
+            self.assertNotEqual(self.run_as("b", action).returncode, 0)
+            self.assertEqual(path.read_text(), damaged)
 
     def test_force_overrides(self):
         self.run_as("a", "claim")
@@ -90,6 +187,30 @@ class LeaseTest(unittest.TestCase):
         self.run_as("a", "claim", "two\nlines")
         self.assertEqual(self.lease()["reason"], "two lines")
 
+    def test_failed_lock_leaves_lease_unchanged(self):
+        self.assertEqual(self.run_as("a", "claim", "original").returncode, 0)
+        lock = Path(self.tmp.name, "flock")
+        lock.write_text("#!/bin/sh\nexit 1\n")
+        lock.chmod(0o755)
+        for action in ("claim", "release"):
+            with self.subTest(action=action):
+                self.assertNotEqual(self.run_as("a", action).returncode, 0)
+                self.assertEqual(self.lease()["reason"], "original")
+
+    def test_unknown_guest_stops_before_lease_or_ssh(self):
+        for name in ("ssh", "scp", "cargo"):
+            stub = Path(self.tmp.name, name)
+            stub.write_text('#!/bin/sh\ntouch "$CONTACT"\nexit 1\n')
+            stub.chmod(0o755)
+        env = dict(os.environ, TESTVM_DOMAIN="nm-c10", XDG_RUNTIME_DIR=self.tmp.name,
+                   PATH=f"{self.tmp.name}:{os.environ['PATH']}", CONTACT=str(self.mark))
+        for tool, action in (("testvm", "host"), ("nm-vm", "build"), ("nmstate-vm", "deploy")):
+            with self.subTest(tool=tool):
+                result = subprocess.run([TESTVM.with_name(tool), action], env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.mark.exists())
+                self.assertFalse(Path(self.tmp.name, "testvm").exists())
+
     def test_codex_session_owns_the_lease(self):
         # The kernel names a shebang script's process after the file, so this
         # stands in for the codex process two levels above testvm.
@@ -99,7 +220,7 @@ class LeaseTest(unittest.TestCase):
         codex.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TESTVM_", "CLAUDE_"))}
         env.update(XDG_RUNTIME_DIR=self.tmp.name, CODEX_THREAD_ID="thread")
-        subprocess.run([codex, TESTVM, "-d", "dom", "claim"], env=env, check=True)
+        subprocess.run([codex, TESTVM, "-d", "nm-rawhide", "claim"], env=env, check=True)
         self.assertEqual(self.lease()["owner"], "thread")
         self.assertEqual(self.lease()["pid"], pidfile.read_text().strip())
 
