@@ -29,7 +29,8 @@ See [tool discovery](docs/tools.md) for the configuration and evidence limits.
 | `tools/net_diagnose_sos.py` | optional sos report importer for `net-diagnose` |
 | `cases/*.json` | transition case definitions consumed by `nm-transitions` |
 | `cases/tui-*.json` | nmtui case definitions consumed by `nm-tui-drive` |
-| `release/release-container.sh` | run NM's release.sh inside a Fedora container so releases work from any host distro; host gpg-agent socket for tag signing |
+| `release/release-container.sh` | run NetworkManager's release script in Fedora with USB smartcard signing inside the container |
+| `release/run-tier2.sh` | start and monitor tier 2 jobs on a selected upstream GitLab pipeline |
 | `skills/testvm/` | agent skill documenting the VM workflow |
 | `skills/transitions/` | agent skill for authoring transition cases and reading the corpus |
 | [skills/network-diagnostics/](skills/network-diagnostics/SKILL.md) | choose native checks or sos evidence and interpret network findings |
