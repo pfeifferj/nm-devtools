@@ -65,9 +65,18 @@ state and writes everything needed to judge the run to an evidence directory
 TESTVM_DOMAIN=nm-c10s vm-test -p tcpdump -f ./repro.sh -e /var/log/repro -- repro.sh --iterations 20
 ```
 
-`meta` records the domain, snapshot, lease, times, command, and exit
-(`setup-failed` or `interrupted` when the command did not finish). vm-test
-exits with the command's status, or 2 when setup failed.
+`meta` records the domain, snapshot, lease, times and command. Its `exit`
+field gives the command's status, or `setup-failed` or `interrupted` when
+the command did not finish.
+`journal_status`, `files_status` and `rollback_status` separately report
+`success`, `failed` or `skipped`. A missing field means the outcome is unknown.
+`rollback_status` describes the final rollback, skipped with `-k` or `-s none`.
+
+Collection is best effort. A missing requested file marks `files_status`
+as `failed`. Check `collect.log` and any partial files before using the
+results. The wrapper preserves the command's status on collection failures
+and returns 2 for setup or final rollback failures. A metadata write failure
+does not prevent rollback.
 
 ## Scenario scripts
 

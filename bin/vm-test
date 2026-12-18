@@ -22,7 +22,7 @@
 #     -r ORACLE      vm-test oracle ID from tools/oracles.json (requires -m;
 #                    default $VM_TEST_ORACLE_ID)
 #
-# Exits with the command's status, or 2 when setup failed before it ran.
+# Exits with the command's status, or 2 on setup or final rollback failure.
 # Evidence: meta (domain, snapshot, lease owner, times, command, exit),
 # hashes.sha256 (deployed files and the command's executable, guest paths),
 # packages, stdout, stderr, journal (guest journal during the run), files/.
@@ -114,18 +114,31 @@ meta lease "$(testvm status 2>/dev/null | sed -n 's/^lease: //p' || true)"
 # Cleanup runs on every exit, including failed setup and interrupts, so the
 # next session starts from the snapshot rather than from this test's leftovers.
 PHASE=claim
+JOURNAL_STATUS=skipped
+FILES_STATUS=skipped
 # Invoked indirectly by the EXIT trap below.
 # shellcheck disable=SC2329
 cleanup() {
-  local rc=$?
+  local rc=$? rollback_status=skipped
+  # A failed metadata write must not prevent the guest from being reset.
+  set +e
   case "$PHASE" in
   setup) meta exit setup-failed; rc=2 ;;
   run) meta exit interrupted; rc=2 ;;
   esac
-  meta finished "$(date -u +%FT%TZ)"
+  meta journal_status "$JOURNAL_STATUS"
+  meta files_status "$FILES_STATUS"
   if [ "$SNAP" != none ] && [ "$KEEP" != 1 ]; then
-    testvm rollback "$SNAP" >&2 || { echo "vm-test: rollback to $SNAP failed, guest left dirty" >&2; rc=2; }
+    if testvm rollback "$SNAP" >&2; then
+      rollback_status=success
+    else
+      rollback_status=failed
+      echo "vm-test: rollback to $SNAP failed, guest left dirty" >&2
+      rc=2
+    fi
   fi
+  meta rollback_status "$rollback_status"
+  meta finished "$(date -u +%FT%TZ)"
   echo "vm-test: evidence in $OUT" >&2
   exit "$rc"
 }
@@ -173,15 +186,20 @@ PHASE=run
 since=$(g 'date +%s')
 rc=0
 g "$(q "$@")" > "$OUT/stdout" 2> "$OUT/stderr" || rc=$?
-meta exit "$rc"
 PHASE=collect
+meta exit "$rc" || true
 
-g "journalctl --no-pager -o short-iso-precise --since @$since" > "$OUT/journal" 2>&1 || true
+JOURNAL_STATUS=failed
+g "journalctl --no-pager -o short-iso-precise --since @$since" > "$OUT/journal" 2>&1 && JOURNAL_STATUS=success
 if [ ${#EVIDENCE[@]} -gt 0 ]; then
-  mkdir -p "$OUT/files"
-  # ponytail: tar warnings for missing paths go to collect.log, not a failure
-  g "tar -cf - --ignore-failed-read $(q "${EVIDENCE[@]}")" 2> "$OUT/collect.log" |
-    tar -C "$OUT/files" -xf - || echo "vm-test: collecting ${EVIDENCE[*]} failed, see $OUT/collect.log" >&2
+  FILES_STATUS=failed
+  if mkdir -p "$OUT/files" &&
+    g "tar -cf - -- $(q "${EVIDENCE[@]}")" 2> "$OUT/collect.log" |
+      tar -C "$OUT/files" -xf -; then
+    FILES_STATUS=success
+  else
+    echo "vm-test: collecting ${EVIDENCE[*]} failed, see $OUT/collect.log" >&2
+  fi
 fi
 
 exit "$rc"

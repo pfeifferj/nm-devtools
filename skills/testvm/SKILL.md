@@ -67,8 +67,9 @@ Typical loop: `testvm snapshot before-test` -> run a test -> `testvm rollback be
 For a test run whose result someone else will judge, prefer `vm-test`: it
 rolls back, installs prerequisites, deploys host files with sha256 checked on
 both ends, runs the command, collects stdout/stderr/journal and `-e` paths
-into an evidence directory, and rolls back again (also on failure). See
-`docs/vms.md`.
+into an evidence directory, and rolls back again (also on failure). Read
+`journal_status`, `files_status` and `rollback_status` in `meta` separately
+from the command exit. See [VM evidence](../../docs/vms.md#vm-test).
 
 ```
 vm-test -p tcpdump -f ./repro.sh -e /var/log/repro -- repro.sh --iterations 20

@@ -13,8 +13,20 @@ VM_TEST = ROOT / "bin" / "vm-test"
 # The guest is the local machine: ssh and scp act on local paths under the
 # test's temporary directory, and testvm only logs what it was asked to do.
 FAKES = {
-    "testvm": '#!/bin/sh\nif [ "$1" = host ]; then echo guest; exit 0; fi\necho "$*" >> "$FAKE_LOG"\n',
-    "ssh": '#!/bin/sh\nwhile [ "$1" != guest ]; do shift; done\nshift\nexec sh -c "$*"\n',
+    "testvm": """#!/bin/sh
+if [ "$1" = host ]; then echo guest; exit 0; fi
+echo "$*" >> "$FAKE_LOG"
+if [ "$1" = rollback ] && [ -e "$FAKE_FAIL_ROLLBACK_AFTER" ]; then exit 1; fi
+""",
+    "ssh": """#!/bin/sh
+while [ "$1" != guest ]; do shift; done
+shift
+case "$*" in
+    "date -u -s "*) exit 0 ;;
+    journalctl*) exit "${FAKE_JOURNAL_EXIT:-0}" ;;
+esac
+exec sh -c "$*"
+""",
     "scp": '#!/bin/sh\ncp -p "$3" "${4#guest:}"\n[ -z "$FAKE_CORRUPT" ] || echo x >> "${4#guest:}"\n',
     "timedatectl": "#!/bin/sh\n",
     "chronyc": "#!/bin/sh\n",
@@ -78,6 +90,9 @@ class VmTestTest(unittest.TestCase):
         self.assertEqual(r.returncode, 3)
         self.assertEqual(self.meta()["exit"], "3")
         self.assertEqual(self.meta()["domain"], "dom")
+        self.assertEqual(self.meta()["journal_status"], "success")
+        self.assertEqual(self.meta()["files_status"], "success")
+        self.assertEqual(self.meta()["rollback_status"], "skipped")
         self.assertEqual((self.out / "stdout").read_text(), "ran\n")
         want = hashlib.sha256(self.exe.read_bytes()).hexdigest()
         self.assertIn(f"{want}  {dst}", (self.out / "hashes.sha256").read_text())
@@ -86,12 +101,42 @@ class VmTestTest(unittest.TestCase):
         self.assertEqual(collected.read_text(), "done\n")
         self.assertFalse(any(c.startswith("rollback") for c in self.calls()))
 
+    def test_partial_collection_preserves_command_status_and_available_files(self):
+        self.guest.mkdir()
+        present = self.guest / "result"
+        result = self.run_vm_test("-e", str(present), "-e", str(self.guest / "missing"),
+                                  "--", str(self.exe), FAKE_JOURNAL_EXIT="1")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.meta()["exit"], "3")
+        self.assertEqual(self.meta()["journal_status"], "failed")
+        self.assertEqual(self.meta()["files_status"], "failed")
+        self.assertEqual(self.meta()["rollback_status"], "success")
+        self.assertEqual((self.out / "files" / str(present).lstrip("/")).read_text(), "done\n")
+
+    def test_final_rollback_failure_is_separate_from_command_exit(self):
+        result = self.run_vm_test("--", "/usr/bin/true",
+                                  FAKE_FAIL_ROLLBACK_AFTER=str(self.out / "stdout"))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.meta()["exit"], "0")
+        self.assertEqual(self.meta()["files_status"], "skipped")
+        self.assertEqual(self.meta()["rollback_status"], "failed")
+
+    def test_unwritable_metadata_cannot_prevent_rollback(self):
+        self.exe.write_text('#!/bin/sh\nmv "$META" "$META.saved" && mkdir "$META" || exit 1\nexit 3\n')
+        result = self.run_vm_test("--", str(self.exe), META=str(self.out / "meta"))
+        self.assertEqual(result.returncode, 3)
+        self.assertTrue((self.out / "meta").is_dir())
+        self.assertEqual(self.calls().count("rollback baseline-known-good"), 2)
+
     def test_hash_mismatch_stops_before_the_command(self):
         dst = self.guest / "probe"
         self.guest.mkdir()
         r = self.run_vm_test("-f", f"{self.exe}:{dst}", "--", str(dst), FAKE_CORRUPT="1")
         self.assertEqual(r.returncode, 2)
         self.assertEqual(self.meta()["exit"], "setup-failed")
+        self.assertEqual(self.meta()["journal_status"], "skipped")
+        self.assertEqual(self.meta()["files_status"], "skipped")
+        self.assertEqual(self.meta()["rollback_status"], "success")
         self.assertFalse((self.guest / "result").exists())
         rollbacks = [c for c in self.calls() if c.startswith("rollback")]
         self.assertEqual(rollbacks, ["rollback baseline-known-good"] * 2)

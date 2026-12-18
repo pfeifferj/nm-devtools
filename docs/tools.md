@@ -243,14 +243,20 @@ Use the existing `vm-test` workflow to retain guest results outside the VM befor
 rollback. The catalog does not provide automatic suite deployment or a host
 shortcut to privileged pytest.
 
-For a task with pinned requirements, the existing runner can retain that
-baseline and the selected oracle identity:
+For pinned requirements, use a snapshot that already contains the selected
+suite and matching probe. The initial rollback removes any later deployments.
+In this example the local executable `guest-check` runs the catalog command
+in that checkout and writes JUnit to the specified guest path. Deploy the
+executable after the reset with `-f` and collect JUnit with `-e`.
 
 ```sh
 vm-test -m /absolute/task.manifest.json -r backend.acceptance -o /absolute/evidence \
-  -s baseline-known-good -- /path/to/the/already-deployed/guest-check
+  -s "$PREPARED_SNAPSHOT" -f ./guest-check -e /tmp/netfyr-junit.xml -- guest-check
 ```
 
+Check `journal_status`, `files_status` and `rollback_status` in `meta`.
+A successful guest command can have incomplete evidence. Check the saved
+JUnit file against this run and reject missing or stale results.
 Use a fresh evidence directory for each run. Choose `-r engine.acceptance`
 only for the engine-only selection. Keep probe identity, kernel observations
 and JUnit outside the guest. The VM ownership and prerequisite rules still apply.
