@@ -173,13 +173,21 @@ Every command that touches the source (`build`, `reconf`, `install`, `deploy`,
 nm-vm deps             # install guest build dependencies; safe to rerun
 nm-vm build            # meson setup (if needed) + ninja in the VM
 nm-vm install          # meson install + restart NetworkManager (full)
-nm-vm deploy           # fast selective copy of changed binaries + restart
+nm-vm deploy           # install Meson runtime targets + restart (Meson 0.60+)
 nm-vm run [args]       # run the built daemon in foreground (--debug)
 nm-vm test [args]      # run the NM test suite in the VM
 nm-vm status           # running daemon version
 nm-vm console|view     # serial / graphical console
 nm-vm ssh [cmd]        # ssh into the VM
 ```
+
+Use `nm-vm deploy` for enabled runtime targets, including helpers and PPP
+plugins. It uses `meson install --tags runtime`. Use `nm-vm install` for
+configuration, service units, other install tags or older Meson versions.
+Both commands check the Meson install log and run the installed system
+daemon's `--version` before restarting. If restart fails, the wrapper tries
+to start a previously active service and reports failure. Roll back the
+snapshot to undo partial changes on disk.
 
 On a fresh guest, pass the domain to every command:
 
