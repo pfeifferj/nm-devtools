@@ -245,9 +245,8 @@ def _selection(argv):
         return "addresses", "json" if is_json else "addresses-one" if oneline else "addresses", 0 if is_json or oneline else 1
     family = 6 if "-6" in options else 4
     if obj == "route" and args in (["show", "table", "all"], ["list", "table", "all"]):
-        if not any(opt in options for opt in ("-4", "-6")):
-            return "routes-all", "json-all" if is_json else "routes-all", 1
-        return "routes" + str(family), "json" if is_json else "routes", 0
+        ident = "routes" + str(family) if "-4" in options or "-6" in options else "routes-all"
+        return ident, "json" if is_json else "routes", 0
     if obj == "rule" and args in ([], ["show"], ["list"]):
         return "rules" + str(family), "json" if is_json else "rules", 0
     return None
@@ -630,11 +629,18 @@ def _nm(text):
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+def _split_routes(rows):
+    grouped = {"routes4": [], "routes6": []}
+    for row in rows:
+        grouped["routes" + str(_route_family(row))].append(row)
+    return grouped
+
+
 def _normalize(ident, text, syntax):
     if syntax == "nm":
         return _nm(text)
-    mixed_routes = syntax in {"json-all", "routes-all"}
-    if syntax in {"json", "json-all"}:
+    mixed_routes = ident == "routes-all"
+    if syntax == "json":
         result = _bounded_json(text)
         if not isinstance(result, list) or not all(isinstance(row, dict) for row in result):
             raise ValueError("expected an array of network records")
@@ -675,22 +681,17 @@ def _normalize(ident, text, syntax):
             elif ident.startswith("rules"):
                 if type(row.get("priority")) is not int:
                     raise ValueError("rule has no numeric priority")
-        if mixed_routes:
-            families = [_route_family(row) for row in result]
-            return [row for row, family in zip(result, families) if family == int(ident[-1])]
-        return result
+        return _split_routes(result) if mixed_routes else result
     if syntax == "links":
         return _links(text)
     if syntax in {"addresses", "addresses-one"}:
         return _addresses(text, syntax == "addresses-one")
-    if syntax in {"routes", "routes-all"}:
-        result = _routes(text, None if mixed_routes else int(ident[-1]))
+    if syntax == "routes":
+        family = None if mixed_routes else int(ident[-1])
+        result = _routes(text, family)
         for row in result:
-            _validate_route(row, None if mixed_routes else int(ident[-1]))
-        if mixed_routes:
-            families = [_route_family(row) for row in result]
-            return [row for row, family in zip(result, families) if family == int(ident[-1])]
-        return result
+            _validate_route(row, family)
+        return _split_routes(result) if mixed_routes else result
     return _rules(text, int(ident[-1]))
 
 
@@ -704,8 +705,6 @@ def _capture(reader, ident, syntax, plugin_name, plugin, command, argv, max_byte
               "argv": argv, "capture_started": command.get("start_time", plugin.get("start_time")),
               "capture_finished": command.get("end_time", plugin.get("end_time")),
               "capture_timezone": "unrecorded (source wall-clock timestamps)"}
-    if syntax in {"routes-all", "json-all"}:
-        source["family_filter"] = "IPv" + ident[-1] + " from an all-family capture"
     record = _record(ident, "Archived " + " ".join(argv), source)
     code, duration = command.get("return_code"), command.get("run_time")
     record["returncode"] = code if type(code) is int else None
@@ -786,9 +785,6 @@ def import_report(directory, max_bytes=131072, budget=120.0):
                 value = (priority, syntax, name, plugin, command, argv)
                 if ident == "nm-device":
                     device_candidates.append(value)
-                elif ident == "routes-all":
-                    candidates["routes4"].append(value)
-                    candidates["routes6"].append(value)
                 else:
                     candidates[ident].append(value)
             for entry in plugin.get("files", []):
@@ -799,9 +795,11 @@ def import_report(directory, max_bytes=131072, budget=120.0):
                     if isinstance(path, str) and path in FILE_IDS and specification == "/" + path:
                         files[FILE_IDS[path]].append((name, plugin, path))
         records = []
+        mixed_routes = None
         for ident in (*CORE, "nm-devices"):
-            options = candidates.get(ident, [])
-            if ident in {"addresses", "routes4", "routes6"} and options:
+            fallback = ident in {"routes4", "routes6"} and ident not in candidates
+            options = candidates.get("routes-all" if fallback else ident, [])
+            if ident == "addresses" and options:
                 best = min(value[0] for value in options)
                 options = [value for value in options if value[0] == best]
             if not options:
@@ -816,7 +814,17 @@ def import_report(directory, max_bytes=131072, budget=120.0):
                 records.append(item)
                 continue
             _, syntax, name, plugin, command, argv = options[0]
-            records.append(_capture(reader, ident, syntax, name, plugin, command, argv, max_bytes))
+            if not fallback:
+                records.append(_capture(reader, ident, syntax, name, plugin, command, argv, max_bytes))
+                continue
+            # Both family views must share one read and one parse of the archived snapshot.
+            if mixed_routes is None:
+                mixed_routes = _capture(reader, "routes-all", syntax, name, plugin, command, argv, max_bytes)
+            source = dict(mixed_routes["source"], family_filter="IPv" + ident[-1] + " from an all-family capture")
+            item = dict(mixed_routes, id=ident, source=source)
+            if "data" in item:
+                item["data"] = item["data"][ident]
+            records.append(item)
         if not candidates.get("nm-devices"):
             devices = defaultdict(list)
             for option in device_candidates:

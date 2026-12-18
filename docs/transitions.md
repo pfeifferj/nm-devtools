@@ -16,7 +16,26 @@ nm-transitions selftest                      # run each twice, assert reproducib
 `run` replaces each case's JSONL after all requested repetitions succeed. A
 failed run preserves the previous file. `-n` must be positive.
 
+For a long harvest choose a unique ID and use `--resume` from the first
+attempt. Repeat the same command after an interruption.
+
+```sh
+nm-transitions run --resume mtu-baseline -n 20 -o /tmp/mtu-baseline
+```
+
+Cases still run serially. A hidden `.<case>.nm-transitions` digest binds each
+completed JSONL to the harvest ID, case path and bytes, repetition count,
+runner and recorded tool and kernel versions. A missing or mismatched digest
+reruns the entire case. A normal run always measures again and clears the
+checkpoint when replacing the file. Use one writer per output directory.
+Start a new harvest after changing hosts or other unrecorded settings.
+
 ## What gets measured
+
+Before and after each action, the runner waits for IPv6 duplicate address
+detection to finish and for two consecutive state captures to agree. If
+the state fails to settle within three seconds, the case fails. A previous
+JSONL file can still be present. Check the run result before using it.
 
 Cases that declare a `peer` get a veth into a second namespace and are measured
 before and after the action:
@@ -90,11 +109,11 @@ Normalization and capture handle two sources of noise:
 - Volatile fields. The kernel hands out random MACs, EUI-64 link-local addresses
   derived from them, ticking bridge timers, and per-object handles. These are
   stripped or collapsed to constants during normalization.
-- Async kernel work. A netlink write returns before DAD, IPv6 link-local
-  regeneration, or carrier settling has finished. Captures wait for the state
-  to stop moving *and* for no address to be tentative. Waiting for stability
-  alone is not enough: two captures taken during DAD agree with each other and
-  are both wrong.
+- Async kernel work. Each state measurement needs two consecutive matching
+  captures. A tentative address during duplicate address detection (DAD)
+  resets the comparison. Each capture must start after its DAD check and
+  before the three-second deadline. A matching second capture may finish
+  after the deadline. Without a matching pair the measurement fails.
 
 ## nmstate inside the namespace
 

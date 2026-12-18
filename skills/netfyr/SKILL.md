@@ -71,8 +71,10 @@ One feature PR advances one governing spec. Several PRs can advance that spec.
   use `No-Spec: <reason>` where the selected contract permits it. A maintenance-only
   PR uses that declaration too. Do not combine it with a feature declaration
   or completion in one message. Check the diff against the reason.
-- Check `scripts/check-spec-ref.sh` and its supported flags only if present.
-  If absent, inspect the entire nonempty commit range and PR description
+- Find the reference checker in the selected checkout's contribution guide,
+  hooks and CI. Check the supported flags on that revision. The doctor checks for
+  `scripts/spec-refs.py` or `scripts/check-spec-ref.sh`. Neither is universal.
+  If no checker exists, inspect the nonempty commit range and PR description
   directly. Report any conflict between policy and tooling. Do not assume a
   reference hook runs. Honor repository sign-off requirements.
 - Add `Fixes: HASH12 ("COMMIT SUBJECT")` for a known introducing commit.
@@ -96,8 +98,11 @@ questions, inspect an explicit configuration based on `tools/workspace.example.j
 
 Read the execution context, prerequisites, effects, unresolved inputs, cwd,
 argv, environment and evidence contract before running a selected check.
-`doctor` inspects checkouts and static tool identity. `check` inspects presence
-and parameter binding. Neither runs tests. For past executions match the
+`doctor` inspects checkouts and static tool identity. For a trusted
+`task_manifest` use [`doctor --verify-manifest`](../../docs/tools.md#verify-a-task-manifest)
+with the selected CLI to check pinned Git objects. Confirm merge authority
+and use strict context retrieval separately. `check` inspects presence and
+parameter binding. Neither command runs tests. For past executions match the
 revision, command, selected cases, environment and artifacts to the claimed run.
 If no entry fits, use the selected project's documented runner and state its limits.
 

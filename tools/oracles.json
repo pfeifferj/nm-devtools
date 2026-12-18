@@ -222,6 +222,7 @@
       "context": "rootless_netns",
       "evidence_kind": "empirical_measurement",
       "limits": [
+        "This invocation always remeasures. To resume a long harvest, use nm-transitions run --resume RUN_ID from the first attempt on the same host.",
         "Namespaces isolate network state, not the host filesystem.",
         "Peer/conntrack state can be absent from capture; ceiling cases expose this limit.",
         "Cases without expectations check reproducibility only; measurements are not independent expected outcomes."
@@ -484,7 +485,7 @@
       "invocation": {
         "cwd": "{repo}",
         "argv": ["make", "test"],
-        "environment": {"TAGS": "", "TESTS_DIR": "", "SKIP_BUILD": ""}
+        "environment": {"TAGS": "", "TESTS_DIR": "", "SKIP_BUILD": "", "MAKEFLAGS": "", "GNUMAKEFLAGS": ""}
       },
       "effects": ["May fetch dependencies, write build artifacts and run checkout scripts on the host."],
       "evidence": {
@@ -577,12 +578,12 @@
         "success": "Require exit 0 with every case expected from the selected checkout, including engine cases where present. Check JUnit for missing modules or skips, probe identity and independent kernel assertions.",
         "task_context": {
           "runner_support": "vm-test",
-          "manifest": "Optional absolute pinned SpecDoc task manifest; vm-test -m retains unchanged task.manifest.json before VM contact.",
+          "manifest": "Optional absolute pin. vm-test -m verifies it with SpecDoc before VM contact and retains the exact bytes. Requires Python 3.9+, Git 2.45+, Node 22+ and the SpecDoc CLI on the host.",
           "oracle_id": "backend.acceptance",
           "identity": "Manifest id identifies pinned context; SHA256 identifies exact retained file bytes. Oracle ID identifies the selected check, not its verdict.",
           "limits": [
             "A context manifest does not establish conformance or test success.",
-            "vm-test validates identity and structure before contact; source Git authority/completeness must be checked separately."
+            "Check merged authority and task completeness separately, including any required gaps."
           ]
         }
       },
@@ -640,7 +641,7 @@
         "success": "Require exit 0 and engine cases executed without skips. Inspect JUnit, probe identity and independent kernel assertions.",
         "task_context": {
           "runner_support": "vm-test",
-          "manifest": "Optional absolute pinned SpecDoc task manifest retained by vm-test -m.",
+          "manifest": "Optional absolute pin. vm-test -m verifies it with SpecDoc before VM contact and retains the exact bytes. Requires Python 3.9+, Git 2.45+, Node 22+ and the SpecDoc CLI on the host.",
           "oracle_id": "engine.acceptance",
           "identity": "Manifest ID and SHA256 link the selected requirements to the retained evidence.",
           "limits": ["Check source authority and completeness separately. The manifest cannot establish test success."]

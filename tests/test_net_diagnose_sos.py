@@ -336,6 +336,52 @@ class SosImportTest(unittest.TestCase):
             self.assertEqual(records[ident]["source"]["argv"], ["ip", "route", "show", "table", "all"])
             self.assertIn("all-family", records[ident]["source"]["family_filter"])
 
+    def test_mixed_routes_use_one_capture_budget(self):
+        for command, text in (
+            ("ip route show table all", "192.0.2.0/24 dev eth0\n2001:db8::/64 dev eth0\n"),
+            ("ip -j route show table all", '[{"dst":"192.0.2.0/24"},{"dst":"2001:db8::/64"}]'),
+        ):
+            with self.subTest(command=command):
+                self.plugin("networking")["commands"].clear()
+                self.command(command, text)
+                self.write_manifest()
+                cap = self.manifest_path.stat().st_size + len(text.encode())
+                with mock.patch.object(SOS, "TOTAL_LIMIT", cap):
+                    records = self.records()
+                    self.assertEqual(records["routes4"]["data"][0]["dst"], "192.0.2.0/24")
+                    self.assertEqual(records["routes6"]["data"][0]["dst"], "2001:db8::/64")
+                    limited = self.records(max_bytes=10)
+                    for ident in ("routes4", "routes6"):
+                        self.assertEqual(limited[ident]["status"], "truncated")
+                        self.assertNotIn("data", limited[ident])
+                with mock.patch.object(SOS, "TOTAL_LIMIT", cap - 1), self.assertRaises(SOS.SosImportError):
+                    self.load()
+
+    def test_mixed_routes_fill_only_the_missing_family(self):
+        mixed = self.command("ip route show table all", "192.0.2.0/24 dev eth0\n2001:db8::/64 dev eth0\n")
+        for family, other in (("4", "6"), ("6", "4")):
+            with self.subTest(family=family):
+                self.plugin("networking")["commands"] = [mixed]
+                explicit = self.command("ip -" + family + " route show table all", "default dev eth1\n")
+                records = self.records()
+                self.assertEqual(records["routes" + family]["source"]["archive_path"], explicit["filepath"])
+                self.assertEqual(records["routes" + family]["data"][0]["dev"], "eth1")
+                self.assertEqual(records["routes" + other]["source"]["archive_path"], mixed["filepath"])
+                self.assertEqual(records["routes" + other]["data"][0]["dev"], "eth0")
+
+    def test_explicit_routes_charge_both_files_and_skip_fallback(self):
+        self.command("ip route show table all", "default dev eth0\n")
+        ipv4 = self.command("ip -4 route show table all", "192.0.2.0/24 dev eth1\n")
+        ipv6 = self.command("ip -6 route show table all", "2001:db8::/64 dev eth2\n")
+        self.write_manifest()
+        cap = self.manifest_path.stat().st_size + sum((self.root / entry["filepath"]).stat().st_size for entry in (ipv4, ipv6))
+        with mock.patch.object(SOS, "TOTAL_LIMIT", cap):
+            records = self.records()
+            self.assertEqual(records["routes4"]["data"][0]["dev"], "eth1")
+            self.assertEqual(records["routes6"]["data"][0]["dev"], "eth2")
+        with mock.patch.object(SOS, "TOTAL_LIMIT", cap - 1), self.assertRaises(SOS.SosImportError):
+            self.load()
+
     def test_ambiguous_defaults_and_unsupported_foreign_rows_are_unavailable(self):
         for output in ("default dev eth0\n", "unreachable default table 100\n",
                        "default via inet6 fe80::1 dev eth0\n", "192.0.2.0/24 dev eth0\n2001:db8::/64 unsupported field\n",

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build/deploy nmstatectl and apply config states. VM lifecycle is in testvm.
 # Rawhide builds on the host; Stream 9/10 builds inside the guest from a
-# writable virtiofs checkout, using rust/vm-target instead of the host target.
+# writable virtiofs checkout, with a separate Cargo target per domain.
 #
 # Target VM via $TESTVM_DOMAIN (default nm-rawhide).
 #
@@ -15,18 +15,13 @@
 set -euo pipefail
 
 DOMAIN="${TESTVM_DOMAIN:-nm-rawhide}"
-case "$DOMAIN" in
-  nm-rawhide-gnome) HOST=gnome-vm ;;
-  nm-c10s) HOST=c10-vm ;;
-  nm-c11s) HOST=c11-vm ;;
-  nm-c9s) HOST=c9-vm ;;
-  *) HOST=nm-vm ;;
-esac
+testvm() { TESTVM_CALLER_PID="$PPID" "$(dirname "$(readlink -f "$0")")/testvm" -d "$DOMAIN" "$@"; }
+HOST=$(testvm host)
 REPO="${NMSTATE_REPO:-$HOME/rh-src/nmstate}"
 RUST="$REPO/rust"
 BIN="$RUST/target/release/nmstatectl"
 SRC=/mnt/nmstate
-BUILD=$SRC/rust/vm-target
+BUILD=$SRC/rust/vm-target/$DOMAIN
 GUEST_BUILD=false
 case "$DOMAIN" in nm-c9s|nm-c10s) GUEST_BUILD=true ;; esac
 
@@ -34,8 +29,8 @@ sh() { ssh "$HOST" "$@"; }
 
 case "${1:-}" in
   show|status|"") ;;
-  build) if $GUEST_BUILD; then testvm -d "$DOMAIN" claim "nmstate-vm build"; fi ;;
-  deploy|apply|test) testvm -d "$DOMAIN" claim "nmstate-vm $1" ;;
+  build) if $GUEST_BUILD; then testvm claim "nmstate-vm build"; fi ;;
+  deploy|apply|test) testvm claim "nmstate-vm $1" ;;
 esac
 
 # nmstate is mounted on demand so existing cloud-init seeds need no changes.
@@ -99,9 +94,8 @@ status)
 
 test)
   shift
-  # default target only when the caller didn't pass a path of their own
+  [[ " $* " == *" tests/"* ]] || set -- tests/integration "$@"
   args=$(printf '%q ' "$@")
-  [[ " $* " == *" tests/"* ]] || args="tests/integration $args"
   if $GUEST_BUILD; then
     check_source
     sh "cd $SRC && CARGO_TARGET_DIR=$BUILD cargo build --all --release --manifest-path rust/Cargo.toml"

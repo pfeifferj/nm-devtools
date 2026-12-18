@@ -25,14 +25,14 @@
       "id": "tool-discovery",
       "required": true,
       "checkout": "tooling",
-      "files": ["bin/nm-tools", "tools/oracles.json", "tools/workspace_doctor.py", "skills/specdoc/SKILL.md", "skills/netfyr/SKILL.md"]
+      "files": ["bin/nm-tools", "tools/oracles.json", "tools/oracle_catalog.py", "tools/workspace_doctor.py", "skills/specdoc/SKILL.md", "skills/netfyr/SKILL.md"]
     },
     {
       "id": "spec-references",
       "required": false,
       "checkout": "implementation",
-      "files": ["scripts/check-spec-ref.sh"],
-      "guidance": "If absent, inspect the messages, PR description and original merged publication directly. Use specdoc spec trailers to check the mapping."
+      "any_files": ["scripts/spec-refs.py", "scripts/check-spec-ref.sh"],
+      "guidance": "Use the checker and flags from this checkout's hooks or CI. If none exists, inspect the commit range, PR description and original merged publication directly. Check the mapping with specdoc spec trailers."
     },
     {
       "id": "backend-acceptance",

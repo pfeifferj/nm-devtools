@@ -13,6 +13,23 @@ A = ["11111111-1111-1111-1111-111111111111"]
 B = ["33333333-3333-3333-3333-333333333333"]
 
 
+class EnvTest(unittest.TestCase):
+    def test_failed_start_reaps_both_processes(self):
+        module = runpy.run_path(str(SCRIPT))
+        env = module["Env"](Path("/unused"))
+        bus, service = mock.Mock(), mock.Mock()
+        bus.poll.return_value = service.poll.return_value = None
+        with mock.patch.object(module["subprocess"], "Popen", side_effect=[bus, service]), \
+                mock.patch.dict(env._start.__globals__, {"_poll_file": mock.Mock(return_value="test")}), \
+                mock.patch.object(env, "_wait_for_name", side_effect=FileNotFoundError):
+            with self.assertRaises(FileNotFoundError), env:
+                self.fail("startup unexpectedly succeeded")
+        for process in (bus, service):
+            process.terminate.assert_called_once()
+            process.wait.assert_called_once()
+        self.assertFalse(Path(env.tmp).exists())
+
+
 class RunCaseTest(unittest.TestCase):
     """The verdict is the boolean, so a caller cannot key off the wording."""
 

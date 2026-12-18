@@ -1,4 +1,4 @@
-"""Read explicit workspace configuration; execute only fixed local Git reads."""
+"""Inspect an explicit workspace. Run SpecDoc only for requested manifest verification."""
 
 import functools
 import hashlib
@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 
 
 OBJECT_ID = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
@@ -60,28 +61,61 @@ def read_json(path):
 
 
 def task_manifest(content):
-    """Validate pinned task manifest bytes; return the manifest or raise ValueError."""
-    manifest = json.loads(content, object_pairs_hook=unique_fields)
-    require(isinstance(manifest, dict) and manifest.get("schemaVersion") == 1 and manifest.get("kind") == "specdoc-task-context", "unsupported task manifest")
+    """Inspect the identity envelope without loading project code or following source paths."""
+    require(len(content) <= 1024 * 1024, "SpecDoc manifests must be at most 1 MiB")
+    manifest = json.loads(content.decode("utf-8"), object_pairs_hook=unique_fields)
+    require(isinstance(manifest, dict) and type(manifest.get("schemaVersion")) is int and manifest["schemaVersion"] == 1
+            and manifest.get("kind") == "specdoc-task-context", "unsupported task manifest")
     require(isinstance(manifest.get("id"), str) and re.fullmatch(r"[0-9a-f]{64}", manifest["id"]), "manifest needs a SHA256 identity")
-    encoded = json.dumps({k: v for k, v in manifest.items() if k != "id"}, ensure_ascii=False, separators=(",", ":"))
+    encoded = json.dumps({k: v for k, v in manifest.items() if k != "id"}, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     require(digest(encoded.encode("utf-8")) == manifest["id"], "manifest identity does not match its contents")
-    implementation = manifest.get("implementation")
-    require(isinstance(implementation, dict) and isinstance(implementation.get("repository"), str) and Path(implementation["repository"]).is_absolute(), "manifest needs an explicit implementation checkout")
-    require(isinstance(implementation.get("revision"), str) and re.fullmatch(OBJECT_ID, implementation["revision"]), "manifest needs a full implementation revision")
-    selection = manifest.get("selection")
-    require(isinstance(selection, dict) and all(type(selection.get(key)) is bool for key in ("dependenciesComplete", "requirementsComplete")), "manifest needs explicit selection completeness")
-    sources = manifest.get("sources")
-    require(isinstance(sources, list) and sources, "manifest needs pinned sources")
-    for item in sources:
-        require(isinstance(item, dict) and isinstance(item.get("repository"), str) and Path(item["repository"]).is_absolute(), "manifest source needs an explicit checkout")
-        require(isinstance(item.get("id"), str) and item["id"], "manifest source needs an ID")
-        require(relative(item.get("path")), "manifest source path must be relative")
-        for key in ("revision", "blob"):
-            require(isinstance(item.get(key), str) and re.fullmatch(OBJECT_ID, item[key]), f"manifest source needs a full {key} ID")
-        require(isinstance(item.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", item["sha256"]), "manifest source needs SHA256")
-    require(isinstance(manifest.get("requiredGaps"), list), "manifest needs requiredGaps")
     return manifest
+
+
+# Load the public package export from the selected CLI, never from a directory named in a manifest.
+VERIFY_MANIFEST = """
+try {
+  if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('SpecDoc requires Node 22 or later')
+  const load = require('node:module').createRequire(process.argv[1])
+  const { loadManifest } = load('specdoc-cli/context/manifest')
+  process.stdout.write(loadManifest(process.argv[2]).id)
+} catch (error) {
+  console.error(error.message)
+  process.exitCode = error.code === 'INVALID_MANIFEST' ? 1 : 2
+}
+"""
+
+
+def verify_manifest(content, identity):
+    """Use SpecDoc to verify exactly the bytes that will be retained as evidence."""
+    search = os.pathsep.join(p for p in os.get_exec_path() if Path(p).is_absolute())
+    node = shutil.which("node", path=search)
+    git = shutil.which("git", path=search)
+    if not git or (git_version(git) or ()) < MINIMUM_GIT:
+        raise OSError("manifest verification needs Git 2.45 or later for local-only reads")
+    cli = os.environ.get("SPECDOC_CLI") or shutil.which("specdoc", path=search)
+    if not node or not cli or not Path(cli).is_absolute():
+        raise OSError("manifest verification needs Node and specdoc on PATH or an absolute SPECDOC_CLI")
+    entry = Path(cli).resolve(strict=True)
+    if entry.parts[-2:] != ("bin", "specdoc.js") or not entry.is_file() or len(str(entry).splitlines()) != 1:
+        raise OSError("set SPECDOC_CLI to the absolute path of the trusted CLI's bin/specdoc.js")
+    package = read_json(entry.parent.parent / "package.json")
+    if not isinstance(package, dict) or package.get("name") != "specdoc-cli":
+        raise OSError("SPECDOC_CLI must identify the specdoc-cli package")
+    with tempfile.TemporaryDirectory(prefix="nm-manifest-") as directory:
+        snapshot = Path(directory).resolve() / "task.json"
+        snapshot.write_bytes(content)
+        try:
+            result = subprocess.run([node, "-e", VERIFY_MANIFEST, str(entry), str(snapshot)],
+                                    env={"PATH": search}, cwd=directory, capture_output=True, timeout=90)
+        except subprocess.TimeoutExpired as error:
+            raise OSError("SpecDoc manifest verification timed out") from error
+    if result.returncode:
+        message = result.stderr.decode("utf-8", errors="replace").strip()[:1024]
+        error_type = ValueError if result.returncode == 1 else OSError
+        raise error_type(f"SpecDoc manifest verification failed: {message}")
+    require(result.stdout == identity.encode("ascii"), "SpecDoc did not confirm this manifest ID")
+    return str(entry)
 
 
 def load_config(path):
@@ -101,16 +135,17 @@ def load_config(path):
     ids = set()
     for value in capabilities:
         require(isinstance(value, dict) and {"id", "required", "checkout"} <= value.keys() <= {
-            "id", "required", "checkout", "files", "commands", "guidance",
+            "id", "required", "checkout", "files", "any_files", "commands", "guidance",
         }, "invalid capability fields")
         require(isinstance(value["id"], str) and value["id"] and value["id"] not in ids, "invalid or duplicate capability ID")
         ids.add(value["id"])
         require(type(value["required"]) is bool and isinstance(value["checkout"], str) and value["checkout"] in checkouts, "invalid capability checkout/required")
-        require(value.get("files") or value.get("commands"), "capability needs files or commands")
-        for field in ("files", "commands"):
+        require(value.get("files") or value.get("any_files") or value.get("commands"), "capability needs files or commands")
+        for field in ("files", "any_files", "commands"):
             items = value.get(field, [])
             require(isinstance(items, list) and all(isinstance(v, str) and v for v in items), f"invalid capability {field}")
-        require(all(relative(v) for v in value.get("files", [])), "capability files must be checkout-relative")
+        require(value.get("any_files") != [], "any_files needs at least one alternative")
+        require(all(relative(v) for key in ("files", "any_files") for v in value.get(key, [])), "capability files must be checkout-relative")
         require(all(re.fullmatch(r"[A-Za-z0-9_.+-]+", v) for v in value.get("commands", [])), "commands must be executable names, never shell commands")
         require("guidance" not in value or isinstance(value["guidance"], str), "invalid guidance")
     merged = data.get("merged_specs")
@@ -374,27 +409,38 @@ def merged_report(config, roots, git):
     return record
 
 
-def manifest_report(path):
+def manifest_report(path, verify=False):
     path = absolute(path, "task_manifest")
+    record = {"path": str(path), "verification": "identity-only", "content_verified": False}
     try:
         content = read_file(path)
     except (OSError, ValueError) as error:
-        return {"path": str(path), "status": "missing", "error": str(error), "guidance": "Pin the task manifest explicitly with the selected SpecDoc checkout."}
-    record = {"path": str(path.resolve()), "sha256": digest(content)}
+        return {**record, "status": "missing", "error": str(error)}
+    record["sha256"] = digest(content)
     try:
         manifest = task_manifest(content)
-    except ValueError as error:
-        return {**record, "status": "invalid", "error": str(error), "guidance": "Pin the task manifest again; its identity or structure is invalid."}
-    record.update(status="unknown", id=manifest["id"], implementation=manifest["implementation"], selection=manifest["selection"],
-                  sources=manifest["sources"], required_gaps=manifest["requiredGaps"],
-                  guidance="Identity and structure only: SpecDoc must verify Git bytes, dependencies and completeness before acceptance.")
+    except (ValueError, RecursionError) as error:
+        return {**record, "status": "invalid", "identity_matches": False, "error": str(error)}
+    record.update(status="unknown", identity_matches=True, id=manifest["id"],
+                  implementation=manifest.get("implementation"), selection=manifest.get("selection"),
+                  sources=manifest.get("sources"), required_gaps=manifest.get("requiredGaps"),
+                  guidance="Identity only. Use --verify-manifest to check pinned sources and gap declarations with SpecDoc.")
+    if verify:
+        try:
+            record["validator"] = verify_manifest(content, manifest["id"])
+        except (OSError, ValueError, RecursionError) as error:
+            return {**record, "status": "invalid" if isinstance(error, ValueError) else "unavailable",
+                    "error": str(error), "guidance": "Check the selected SpecDoc installation, manifest and local Git objects."}
+        record.update(verification="specdoc", content_verified=True,
+                      guidance="Pinned sources verified. Inspect required gaps and confirm merge authority and task coverage separately.")
     return record
 
 
-def inspect(config_path, tool_root):
+def inspect(config_path, tool_root, verify=False):
     require(config_path.is_absolute(), "doctor --config must be an absolute path")
     config_path = config_path.resolve()
     data = load_config(config_path)
+    require(not verify or "task_manifest" in data, "--verify-manifest needs task_manifest in the workspace config")
     roots = {name: absolute(value["path"], name) for name, value in data["checkouts"].items()}
     # Ignore relative PATH entries so an unrelated current directory cannot select Git.
     search = os.pathsep.join(p for p in os.get_exec_path() if Path(p).is_absolute())
@@ -412,7 +458,13 @@ def inspect(config_path, tool_root):
         for name in capability.get("commands", []):
             path = shutil.which(name, path=search)
             checks.append({"kind": "command", "name": name, "path": path, "status": "found" if path else "missing", "version": "unknown"})
-        capabilities.append({**capability, "checks": checks, "status": "missing" if any(c["status"] == "missing" for c in checks) else "unknown",
+        missing = any(c["status"] == "missing" for c in checks)
+        if "any_files" in capability:
+            alternatives = [{"kind": "file", "name": name, "alternative": True, **file_identity(root / name)}
+                            for name in capability["any_files"]]
+            missing |= not any(c["status"] == "found" for c in alternatives)
+            checks.extend(alternatives)
+        capabilities.append({**capability, "checks": checks, "status": "missing" if missing else "unknown",
                              "guidance": capability.get("guidance") or "Select a checkout containing the declared files and provision missing executables separately; runtime readiness has not been established."})
     result = {"schema_version": 1, "kind": "workspace-doctor", "config": file_identity(config_path),
               "tool_catalog": file_identity(tool_root / "tools/oracles.json"), "git": git_record,
@@ -424,7 +476,9 @@ def inspect(config_path, tool_root):
     if "specdoc" in data:
         result["specdoc"] = specdoc_report(data["specdoc"], roots, search)
     if "task_manifest" in data:
-        result["task_manifest"] = manifest_report(data["task_manifest"])
+        result["task_manifest"] = manifest_report(data["task_manifest"], verify)
+        if verify:
+            result["limits"][0] = "SpecDoc manifest verification runs Node and local Git. No project checks, VM access or publication."
     missing = ["checkout:" + c["id"] for c in checkouts if c["required"] and c["status"] != "found"]
     missing.extend("capability:" + c["id"] for c in capabilities if c["required"] and c["status"] == "missing")
     if result.get("merged_specs", {}).get("status") == "missing":
@@ -444,15 +498,45 @@ def inspect(config_path, tool_root):
         specdoc["node"] = {"path": shutil.which("node", path=search), "version": "unknown"}
         if not specdoc["node"]["path"]:
             missing.append("specdoc:node")
-    if result.get("task_manifest", {}).get("status") in ("missing", "invalid"):
+    if result.get("task_manifest", {}).get("status") in ("missing", "invalid", "unavailable"):
         missing.append("task_manifest")
     result["missing_required"] = missing
     result["status"] = "missing" if missing else "unknown"
     return result
 
 
-def main(config, as_json, tool_root):
-    result = inspect(config, tool_root)
+def print_source_summary(result):
+    if "merged_specs" in result:
+        merged = result["merged_specs"]
+        found = sum(s["status"] == "found" for s in merged["sources"])
+        mismatch = " expected commit differs" if merged["expected_commit_matches"] is False else ""
+        print(f"  merged_specs: {merged['status']} ref={merged['ref']} commit={merged['revision'] or 'unknown'} "
+              f"sources={found}/{len(merged['sources'])}{mismatch}")
+    if "specdoc" in result:
+        spec = result["specdoc"]
+        comparison = {True: "match", False: "drift", None: "unknown"}
+        path_cli = spec["path_cli"]
+        path_state = "missing" if path_cli["status"] == "missing" else comparison[path_cli["same_cli_bytes"]]
+        print(f"  specdoc: cli_file={spec['cli']['entrypoint']['status']} path_cli={path_state} "
+              f"mcp_file={spec['mcp']['entrypoint']['status']} mcp_engine={comparison[spec['same_engine_bytes']]}")
+    if "task_manifest" in result:
+        manifest = result["task_manifest"]
+        details = manifest["path"]
+        if manifest["status"] == "unknown":
+            details = f"id={manifest['id']}"
+            for field in ("sources", "required_gaps"):
+                items = manifest.get(field)
+                details += f" {field}={len(items) if isinstance(items, list) else 'unknown'}"
+            details += f" verification={manifest['verification']}"
+            if manifest.get("validator"):
+                details += f" validator={manifest['validator']}"
+        elif manifest.get("error"):
+            details += " " + manifest["error"]
+        print(f"  task_manifest: {manifest['status']} {details}")
+
+
+def main(config, as_json, tool_root, verify=False):
+    result = inspect(config, tool_root, verify)
     if as_json:
         print(json.dumps(result, indent=2))
     else:
@@ -462,9 +546,7 @@ def main(config, as_json, tool_root):
             print(f"    tracked changes: {len(checkout['tracked_changes'])}; untracked: {len(checkout['untracked'])}; {checkout['status']}")
         for capability in result["capabilities"]:
             print(f"  {capability['id']}: {capability['status']} ({'required' if capability['required'] else 'optional'})")
-        for name in ("merged_specs", "specdoc", "task_manifest"):
-            if name in result:
-                print(f"  {name}: {json.dumps(result[name])}")
+        print_source_summary(result)
         for item in result["missing_required"]:
             print(f"  missing required: {item}")
         print("Use --json for source hashes, individual checks and guidance. No project commands ran.")

@@ -17,7 +17,7 @@ See [tool discovery](docs/tools.md) for the configuration and evidence limits.
 | path | what |
 |------|------|
 | `bin/nm-tools` | discover executable oracles and inspect local prerequisites without running them |
-| `tools/oracles.json` | versioned oracle descriptions, invocation parameters and evidence contracts |
+| `tools/oracles.json`, `tools/oracle_catalog.py` | check definitions and shared validation for discovery and VM evidence |
 | `tools/workspace_doctor.py`, `tools/workspace.example.json` | read-only explicit workspace inspection and editable configuration example |
 | `bin/testvm` | lifecycle for the nmtest VMs: up/down/status/rollback/snapshot, `-d` or `$TESTVM_DOMAIN` picks the domain |
 | `bin/nm-vm` | install build dependencies and build/deploy/run NetworkManager inside the VM |
@@ -29,7 +29,8 @@ See [tool discovery](docs/tools.md) for the configuration and evidence limits.
 | `tools/net_diagnose_sos.py` | optional sos report importer for `net-diagnose` |
 | `cases/*.json` | transition case definitions consumed by `nm-transitions` |
 | `cases/tui-*.json` | nmtui case definitions consumed by `nm-tui-drive` |
-| `release/release-container.sh` | run NM's release.sh inside a Fedora container so releases work from any host distro; host gpg-agent socket for tag signing |
+| `release/release-container.sh` | run NetworkManager's release script in Fedora with USB smartcard signing inside the container |
+| `release/run-tier2.sh` | start and monitor tier 2 jobs on a selected upstream GitLab pipeline |
 | `skills/testvm/` | agent skill documenting the VM workflow |
 | `skills/transitions/` | agent skill for authoring transition cases and reading the corpus |
 | [skills/network-diagnostics/](skills/network-diagnostics/SKILL.md) | choose native checks or sos evidence and interpret network findings |
@@ -79,10 +80,14 @@ to `.xml.in` before rendering.
   `nm-transitions`, `net-diagnose`).
 - Add `nm-tools` by putting this checkout's `bin/` on `PATH` or symlinking the
   executable. If copying it, set `NM_DEVTOOLS` to the checkout containing its
-  `tools/oracles.json` and `tools/workspace_doctor.py`. The same checkout supplies
-  both files for a copied `vm-test` when retaining a manifest with `-m` and `-r`.
-  Discovery needs Python 3.9+ and no VM or network access.
-- The scripts ssh to per-domain aliases (`nm-vm`, `gnome-vm`, `c9-vm`, `c10-vm`, `c11-vm`).
+  `tools/oracles.json`, `tools/oracle_catalog.py` and `tools/workspace_doctor.py`.
+  A copied `vm-test` uses the same files for `-m` and `-r`. Discovery needs
+  Python 3.9+ and runs offline. For `vm-test -m` or `nm-tools doctor
+  --verify-manifest`, also provide Git 2.45+, Node 22+ and a trusted SpecDoc CLI.
+  See [manifest verification](docs/tools.md#verify-a-task-manifest).
+- Keep `testvm` beside `nm-vm`, `nmstate-vm` and `vm-test` when copying them.
+  They use its domain map and reject unknown domains before contacting a guest.
+  The SSH aliases are `nm-vm`, `gnome-vm`, `c9-vm`, `c10-vm` and `c11-vm`.
   Add matching `~/.ssh/config` entries with `User root` and the domain IPs from
   [docs/vms.md](docs/vms.md).
 - `release/release-container.sh` wraps NetworkManager's own

@@ -1,9 +1,7 @@
 ---
 name: transitions
-description: "Harvest and extend the (state, action, next-state) corpus produced by bin/nm-transitions. Covers authoring a case, the three connectivity probes, normalization and diff keying, and what selftest can and cannot catch."
-when-to-use: "When adding or debugging a transition case, harvesting the corpus, judging whether an action caused a lockout, changing what gets captured or normalized, or any mention of nm-transitions, cases/*.json, selftest, or the transition corpus. Not for VM work; see the testvm skill for that."
+description: "Use nm-transitions to harvest or resume the state, action and next-state corpus, author or debug cases/*.json, check connectivity and lockout, change capture or normalization, or interpret selftest. Use testvm for guest work."
 allowed-tools: [Bash, Read]
-context: inline
 ---
 
 # transitions
@@ -24,6 +22,11 @@ nm-transitions selftest [CASE...]         # run each twice, assert reproducible
 `transitions/` is gitignored. Harvest elsewhere when the output is throwaway.
 Each case's JSONL is replaced after all requested repetitions succeed; failed
 runs preserve the previous file. `-n` must be positive.
+
+For interrupted harvests use `run --resume RUN_ID` from the first attempt.
+Repeat with the same ID and output directory on the same host. Only matching
+completed cases are reused. Partial cases restart from the first repetition.
+Use a new ID when the environment changes and keep one writer per directory.
 
 Use `nm-tools search "firewall TCP" --json`, then describe
 `transitions.measure` or `transitions.selftest` to inspect the command, effects

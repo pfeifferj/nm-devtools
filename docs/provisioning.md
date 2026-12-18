@@ -18,9 +18,9 @@ Fedora's `CHECKSUM` is GPG-signed, so verify the signature as well. The CentOS
 `SHA256SUM` files sit next to the images on the same host and only catch
 transfer corruption, not a compromised mirror.
 
-The headless `nm-rawhide` domain expects an already-prepared
-`fedora-rawhide-base.qcow2`; the tracked NoCloud data initializes only the GNOME
-Rawhide and CentOS images.
+The headless `nm-rawhide` domain needs both a prepared
+`fedora-rawhide-base.qcow2` and a writable `nm-rawhide.qcow2` overlay backed by
+it. The tracked NoCloud data initializes only the GNOME Rawhide and CentOS images.
 Before defining the cloud-image domains, configure `vm/paths.conf` (see
 [README](../README.md#vm-xml-paths)), render the XML, and replace both copies
 of the dummy ssh key in each `vm/seed*/user-data`.
@@ -28,7 +28,7 @@ of the dummy ssh key in each `vm/seed*/user-data`.
 ```sh
 bin/render-vm-xml
 virsh -c qemu:///system net-define vm/nmtest-network.xml && virsh -c qemu:///system net-autostart nmtest && virsh -c qemu:///system net-start nmtest
-virsh -c qemu:///system define vm/generated/nm-rawhide.xml   # expects a prepared fedora-rawhide-base.qcow2 in ~/VMs
+virsh -c qemu:///system define vm/generated/nm-rawhide.xml
 genisoimage -output ~/VMs/seed-gnome.iso -volid cidata -joliet -rock vm/seed/user-data vm/seed/meta-data
 virsh -c qemu:///system define vm/generated/nm-rawhide-gnome.xml
 # CentOS Stream 9:
@@ -45,11 +45,12 @@ Cloud-init injects the root ssh key and mounts the read-only `nmsrc` virtiofs
 export at `/mnt/nmsrc`. For Stream 9/10, set `NMSTATE_SRC` in `vm/paths.conf`
 to the writable host nmstate checkout and re-render/redefine the domains. The
 `nmstate-vm` build/deploy/test commands mount it at `/mnt/nmstate` on demand,
-run Cargo inside the guest (avoiding host glibc incompatibility), and place
-build outputs in the checkout's `rust/vm-target/` (separate from the host's
-`rust/target/`). Install Rust/Cargo and the build dependencies in the guest
-before using these commands; the host checkout must be writable by the guest.
-Rawhide builds on the host, so its build dependencies belong there. `testvm up`
+run Cargo inside the guest to match its glibc, and place build outputs in
+`rust/vm-target/<domain>/`. This keeps Stream 9 and 10 binaries separate.
+Rollback leaves the shared host checkout and build outputs unchanged.
+Install Rust, Cargo and build dependencies in each Stream guest. Rawhide
+builds on the host, so install them there for Rawhide. Check the selected
+checkout's `rust/Cargo.toml` for the minimum Rust version. `testvm up`
 waits for both ssh and cloud-init on these seed-managed domains. On a fresh
 guest, install NetworkManager deps and run a build before taking the baseline
 snapshot:

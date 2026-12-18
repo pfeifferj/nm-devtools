@@ -17,12 +17,12 @@
 #     -o DIR         new evidence directory; existing paths are refused (default
 #                    ${XDG_STATE_HOME:-~/.local/state}/vm-test/<domain>-<UTC time>)
 #     -k             keep the guest as the test left it (skip the final rollback)
-#     -m FILE        retain an explicit pinned task manifest (requires -r;
-#                    default $VM_TEST_TASK_MANIFEST)
+#     -m FILE        verify and retain a pin (default $VM_TEST_TASK_MANIFEST)
+#                    requires -r, Python 3.9+, Git 2.45+, Node 22+ and SpecDoc
 #     -r ORACLE      vm-test oracle ID from tools/oracles.json (requires -m;
 #                    default $VM_TEST_ORACLE_ID)
 #
-# Exits with the command's status, or 2 when setup failed before it ran.
+# Exits with the command's status, or 2 on setup or final rollback failure.
 # Evidence: meta (domain, snapshot, lease owner, times, command, exit),
 # hashes.sha256 (deployed files and the command's executable, guest paths),
 # packages, stdout, stderr, journal (guest journal during the run), files/.
@@ -33,7 +33,7 @@ DOMAIN="${TESTVM_DOMAIN:-nm-rawhide}"
 export TESTVM_DOMAIN="$DOMAIN"
 # The testvm beside this script, which has the subcommands used here, rather
 # than whichever checkout's copy is first on PATH.
-testvm() { "$(dirname "$(readlink -f "$0")")/testvm" "$@"; }
+testvm() { TESTVM_CALLER_PID="$PPID" "$(dirname "$(readlink -f "$0")")/testvm" "$@"; }
 TOOLS="${NM_DEVTOOLS:-$(dirname "$(readlink -f "$0")")/..}/tools"
 SNAP=baseline-known-good
 PKGS=() FILES=() EVIDENCE=() OUT="" KEEP=0
@@ -57,6 +57,7 @@ shift $((OPTIND - 1))
 [ "${1:-}" != -- ] || shift
 [ $# -gt 0 ] || usage
 
+HOST=$(testvm host) || exit 2
 OUT="${OUT:-${XDG_STATE_HOME:-$HOME/.local/state}/vm-test/$DOMAIN-$(date -u +%Y%m%dT%H%M%SZ)}"
 if ! mkdir -p -- "$(dirname -- "$OUT")" || ! mkdir -- "$OUT"; then
   echo "vm-test: choose a new evidence directory: $OUT" >&2
@@ -76,34 +77,33 @@ if [ -n "$MANIFEST" ] || [ -n "$ORACLE" ]; then
   python3 -I - "$TOOLS" "$MANIFEST" "$ORACLE" "$OUT" <<'PY' || exit 2
 import hashlib
 from pathlib import Path
-import re
 import sys
 
 try:
     sys.path.insert(0, sys.argv[1])
-    from workspace_doctor import ORACLE_ID, read_file, read_json, require, task_manifest
+    from oracle_catalog import get_oracle, load_catalog
+    from workspace_doctor import read_file, require, task_manifest, verify_manifest
     source, oracle, output = Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
     require(source.is_absolute(), "task manifest must be an absolute path")
-    require(re.fullmatch(ORACLE_ID, oracle), "invalid oracle ID")
-    entry = next((e for e in read_json(Path(sys.argv[1]) / "oracles.json")["oracles"] if e["id"] == oracle), None)
-    require(entry is not None, f"unknown oracle ID: {oracle}")
+    entry = get_oracle(load_catalog(Path(sys.argv[1]) / "oracles.json"), oracle)
     require(entry["evidence"].get("task_context", {}).get("runner_support") == "vm-test", f"{oracle} does not run under vm-test")
     content = read_file(source)
     manifest = task_manifest(content)
+    validator = verify_manifest(content, manifest["id"])
     with (output / "task.manifest.json").open("xb") as stream:
         stream.write(content)
     with (output / "meta").open("a") as stream:
         stream.write(f"oracle_id={oracle}\ntask_manifest_file=task.manifest.json\n")
         stream.write(f"task_manifest_id={manifest['id']}\ntask_manifest_sha256={hashlib.sha256(content).hexdigest()}\n")
         stream.write(f"task_manifest_required_gaps={len(manifest['requiredGaps'])}\n")
-        stream.write("task_manifest_verification=identity-and-structure; Git source authority and acceptance remain separate\n")
-except (ImportError, OSError, ValueError, TypeError) as error:
+        stream.write("task_manifest_verification=specdoc\n")
+        stream.write(f"task_manifest_validator={validator}\n")
+except (ImportError, OSError, ValueError, TypeError, RecursionError) as error:
     print(f"vm-test: manifest preflight: {error}", file=sys.stderr)
     sys.exit(2)
 PY
 fi
 
-HOST=$(testvm host)
 meta domain "$DOMAIN"
 meta snapshot "$SNAP"
 meta command "$(q "$@")"
@@ -114,18 +114,31 @@ meta lease "$(testvm status 2>/dev/null | sed -n 's/^lease: //p' || true)"
 # Cleanup runs on every exit, including failed setup and interrupts, so the
 # next session starts from the snapshot rather than from this test's leftovers.
 PHASE=claim
+JOURNAL_STATUS=skipped
+FILES_STATUS=skipped
 # Invoked indirectly by the EXIT trap below.
 # shellcheck disable=SC2329
 cleanup() {
-  local rc=$?
+  local rc=$? rollback_status=skipped
+  # A failed metadata write must not prevent the guest from being reset.
+  set +e
   case "$PHASE" in
   setup) meta exit setup-failed; rc=2 ;;
   run) meta exit interrupted; rc=2 ;;
   esac
-  meta finished "$(date -u +%FT%TZ)"
+  meta journal_status "$JOURNAL_STATUS"
+  meta files_status "$FILES_STATUS"
   if [ "$SNAP" != none ] && [ "$KEEP" != 1 ]; then
-    testvm rollback "$SNAP" >&2 || { echo "vm-test: rollback to $SNAP failed, guest left dirty" >&2; rc=2; }
+    if testvm rollback "$SNAP" >&2; then
+      rollback_status=success
+    else
+      rollback_status=failed
+      echo "vm-test: rollback to $SNAP failed, guest left dirty" >&2
+      rc=2
+    fi
   fi
+  meta rollback_status "$rollback_status"
+  meta finished "$(date -u +%FT%TZ)"
   echo "vm-test: evidence in $OUT" >&2
   exit "$rc"
 }
@@ -173,15 +186,20 @@ PHASE=run
 since=$(g 'date +%s')
 rc=0
 g "$(q "$@")" > "$OUT/stdout" 2> "$OUT/stderr" || rc=$?
-meta exit "$rc"
 PHASE=collect
+meta exit "$rc" || true
 
-g "journalctl --no-pager -o short-iso-precise --since @$since" > "$OUT/journal" 2>&1 || true
+JOURNAL_STATUS=failed
+g "journalctl --no-pager -o short-iso-precise --since @$since" > "$OUT/journal" 2>&1 && JOURNAL_STATUS=success
 if [ ${#EVIDENCE[@]} -gt 0 ]; then
-  mkdir -p "$OUT/files"
-  # ponytail: tar warnings for missing paths go to collect.log, not a failure
-  g "tar -cf - --ignore-failed-read $(q "${EVIDENCE[@]}")" 2> "$OUT/collect.log" |
-    tar -C "$OUT/files" -xf - || echo "vm-test: collecting ${EVIDENCE[*]} failed, see $OUT/collect.log" >&2
+  FILES_STATUS=failed
+  if mkdir -p "$OUT/files" &&
+    g "tar -cf - -- $(q "${EVIDENCE[@]}")" 2> "$OUT/collect.log" |
+      tar -C "$OUT/files" -xf -; then
+    FILES_STATUS=success
+  else
+    echo "vm-test: collecting ${EVIDENCE[*]} failed, see $OUT/collect.log" >&2
+  fi
 fi
 
 exit "$rc"

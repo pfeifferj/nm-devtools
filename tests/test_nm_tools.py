@@ -79,7 +79,8 @@ class DiscoveryTest(unittest.TestCase):
 
     def test_host_checks_bind_the_selected_checkout_without_quint(self):
         (self.netfyr / "scripts/test-quint.sh").unlink()
-        env = {"TAGS": "no-match", "SKIP_BUILD": "1", "TESTS_DIR": "/other"}
+        env = {"TAGS": "no-match", "SKIP_BUILD": "1", "TESTS_DIR": "/other",
+               "MAKEFLAGS": "TAGS=build", "GNUMAKEFLAGS": "TAGS=meta"}
         for name, argv in (("core.rust", ["cargo", "test"]), ("core.shell", ["make", "test"])):
             with self.subTest(name=name):
                 status, result = self.invoke("search", " ".join(argv), env=env)
@@ -191,6 +192,14 @@ class DiscoveryTest(unittest.TestCase):
         wrong_runner = copy.deepcopy(self.catalog)
         wrong_runner["oracles"][0]["evidence"]["task_context"]["runner_support"] = []
         variants.append(wrong_runner)
+        wrong_id = copy.deepcopy(self.catalog)
+        wrong_id["oracles"][0]["evidence"]["task_context"]["oracle_id"] = "another.oracle"
+        variants.append(wrong_id)
+        for execution in ("host", "rootless_netns"):
+            wrong_context = copy.deepcopy(self.catalog)
+            entry = next(e for e in wrong_context["oracles"] if e["id"] == "backend.acceptance")
+            entry["context"] = execution
+            variants.append(wrong_context)
         path = self.tmp / "catalog.json"
         for catalog in variants:
             with self.subTest(catalog=catalog):

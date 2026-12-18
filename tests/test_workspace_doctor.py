@@ -49,12 +49,26 @@ class DoctorTest(unittest.TestCase):
     def run_git(self, root, *args):
         return subprocess.run([self.git, "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
 
-    def invoke(self, data=None, config=None, env=None):
+    def invoke(self, data=None, config=None, env=None, *, text=False, verify=False):
         self.config.write_text(json.dumps(self.data if data is None else data))
         output = io.StringIO()
+        args = ["doctor", "--config", str(config or self.config)]
+        if verify:
+            args.append("--verify-manifest")
         with mock.patch.dict(os.environ, {"NM_DEVTOOLS": str(ROOT), **(env or {})}), contextlib.redirect_stdout(output):
-            status = self.main(["doctor", "--config", str(config or self.config), "--json"])
-        return status, json.loads(output.getvalue())
+            status = self.main(args if text else args + ["--json"])
+        return status, output.getvalue() if text else json.loads(output.getvalue())
+
+    def test_text_summary_distinguishes_missing_sources_from_unknown_comparisons(self):
+        self.data["merged_specs"]["ref"] = "refs/heads/absent"
+        self.data["task_manifest"] = str(self.tmp / "missing.json")
+        self.data["specdoc"] = {"checkout": "selected", "require_mcp": False}
+        status, text = self.invoke(text=True)
+        self.assertEqual(status, 1)
+        self.assertIn("commit=unknown sources=0/1", text)
+        self.assertIn("task_manifest: missing", text)
+        self.assertNotIn("required_gaps=", text)
+        self.assertIn("mcp_engine=unknown", text)
 
     def test_identity_dirty_and_untracked_paths(self):
         (self.checkout / "requirements.md").write_text("edited\n")
@@ -101,6 +115,28 @@ class DoctorTest(unittest.TestCase):
         status, result = self.invoke()
         self.assertEqual(status, 1)
         self.assertEqual(result["checkouts"][0]["status"], "missing")
+
+    def test_alternate_checker_paths_do_not_relax_other_prerequisites(self):
+        names = ["spec-refs.py", "check-spec-ref.sh"]
+        cap = {"id": "checker", "required": True, "checkout": "selected",
+               "files": ["requirements.md"], "any_files": names}
+        self.data["capabilities"] = [cap]
+        self.assertEqual(self.invoke()[0], 1)
+        for name in names:
+            with self.subTest(name=name):
+                path = self.checkout / name
+                path.touch()
+                status, result = self.invoke()
+                self.assertEqual(status, 0)
+                checks = result["capabilities"][0]["checks"]
+                self.assertEqual([c["name"] for c in checks if c.get("alternative") and c["status"] == "found"], [name])
+                path.unlink()
+        (self.checkout / names[0]).touch()
+        cap["files"] = ["missing"]
+        self.assertEqual(self.invoke()[0], 1)
+        for invalid in ([], ["../outside"], ["/absolute"], "not-a-list"):
+            cap["any_files"] = invalid
+            self.assertEqual(self.invoke()[0], 2)
 
     def test_required_and_optional_capabilities(self):
         self.data["capabilities"] = [
@@ -215,6 +251,11 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual((result["git"]["status"], result["git"]["version"]), ("unsupported", "2.44"))
         self.assertEqual(result["checkouts"][0]["status"], "missing")
         self.assertIsNone(result["checkouts"][0]["head"])
+        self.write_manifest(self.manifest_fixture())
+        status, result = self.invoke(env={"PATH": str(fakebin) + os.pathsep + os.environ["PATH"]}, verify=True)
+        self.assertEqual(status, 1)
+        self.assertEqual(result["task_manifest"]["status"], "unavailable")
+        self.assertFalse(result["task_manifest"]["content_verified"])
 
     def test_missing_partial_clone_object_does_not_trigger_fetch(self):
         blob = self.run_git(self.checkout, "rev-parse", "HEAD:requirements.md").strip()
@@ -259,6 +300,11 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertTrue(result["specdoc"]["same_engine_bytes"])
         self.assertEqual(result["specdoc"]["parsers"][0]["runtime_support"], "unknown")
+        status, text = self.invoke(text=True)
+        self.assertEqual(status, 0)
+        self.assertIn(f"ref=refs/heads/main commit={self.revision} sources=1/1", text)
+        self.assertIn("mcp_engine=match", text)
+        self.assertNotIn("requirements.md", text)
         installed.unlink()
         (installed / "lib/context").mkdir(parents=True)
         (installed / "package.json").write_text('{}')
@@ -266,6 +312,7 @@ class DoctorTest(unittest.TestCase):
         status, result = self.invoke()
         self.assertEqual(status, 1)
         self.assertIn("specdoc:shared-engine", result["missing_required"])
+        self.assertIn("mcp_engine=drift", self.invoke(text=True)[1])
 
     def test_matching_runtime_can_hide_changed_missing_and_extra_engine_files(self):
         cli, installed = self.specdoc_fixture()
@@ -330,6 +377,7 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertFalse(result["specdoc"]["path_cli"]["same_cli_bytes"])
         self.assertEqual(result["specdoc"]["path_cli"]["differences"], ["bin/specdoc.js", "lib/registry.js"])
+        self.assertIn("path_cli=drift", self.invoke(env=env, text=True)[1])
         launcher.unlink()
         shutil.copy(binary, launcher)
         status, result = self.invoke(env=env)
@@ -414,29 +462,64 @@ class DoctorTest(unittest.TestCase):
         self.data["task_manifest"] = str(manifest)
         return value
 
-    def test_manifest_identity_and_structure_are_checked(self):
-        value = self.write_manifest({
-            "schemaVersion": 1, "kind": "specdoc-task-context",
-            "implementation": {"repository": str(self.checkout), "revision": self.revision},
-            "selection": {"dependenciesComplete": True, "requirementsComplete": False},
-            "sources": [{"id": "requirement é", "path": "requirements.md", "repository": str(self.checkout),
-                         "revision": self.revision, "blob": "d" * 40, "sha256": "c" * 64}],
-            "requiredGaps": []})
-        status, result = self.invoke()
+    def manifest_fixture(self):
+        body = (self.checkout / "requirements.md").read_bytes()
+        return {
+            "schemaVersion": 1, "kind": "specdoc-task-context", "task": "é",
+            "implementation": {"repository": str(self.checkout), "revision": self.revision, "scope": ["."]},
+            "selection": {"dependenciesComplete": True, "requirementsComplete": True},
+            "declaredGaps": [], "requiredGaps": [],
+            "sources": [{"id": "feature", "namespace": "owner/specs", "role": "governing",
+                         "authority": "caller-selected-merged", "dependencies": [], "requirements": [],
+                         "path": "requirements.md", "repository": str(self.checkout), "revision": self.revision,
+                         "blob": self.fixture_object("blob", body), "sha256": hashlib.sha256(body).hexdigest()}],
+        }
+
+    def test_manifest_identity_is_separate_from_specdoc_verification(self):
+        status, _ = self.invoke(verify=True)
+        self.assertEqual(status, 2)
+        value = self.write_manifest(self.manifest_fixture())
+        env = {"SPECDOC_CLI": str(self.tmp / "missing")}
+        status, result = self.invoke(env=env)
         self.assertEqual(status, 0)
-        self.assertEqual((result["task_manifest"]["status"], result["task_manifest"]["id"]), ("unknown", value["id"]))
-        tampered = dict(value, requiredGaps=["changed"])
-        (self.tmp / "task.manifest.json").write_text(json.dumps(tampered))
-        status, result = self.invoke()
-        self.assertEqual(status, 1)
-        self.assertEqual(result["task_manifest"]["status"], "invalid")
-        self.assertIn("task_manifest", result["missing_required"])
-        self.write_manifest(dict(value, sources=[]))
-        status, result = self.invoke()
-        self.assertEqual((status, result["task_manifest"]["status"]), (1, "invalid"))
-        (self.tmp / "task.manifest.json").write_text('{"id": "a", "id": "b"}')
-        status, result = self.invoke()
-        self.assertEqual((status, result["task_manifest"]["status"]), (1, "invalid"))
+        self.assertTrue(result["task_manifest"]["identity_matches"])
+        self.assertFalse(result["task_manifest"]["content_verified"])
+        self.assertEqual(result["task_manifest"]["verification"], "identity-only")
+        status, text = self.invoke(text=True)
+        self.assertEqual(status, 0)
+        self.assertIn(f"id={value['id']} sources=1 required_gaps=0", text)
+        status, result = self.invoke(env=env, verify=True)
+        self.assertEqual((status, result["task_manifest"]["status"]), (1, "unavailable"))
+        for bad in (json.dumps(dict(value, requiredGaps=["changed"])), '{"id": "a", "id": "b"}'):
+            Path(self.data["task_manifest"]).write_text(bad)
+            status, result = self.invoke()
+            self.assertEqual((status, result["task_manifest"]["status"]), (1, "invalid"))
+            self.assertFalse(result["task_manifest"]["identity_matches"])
+
+    @unittest.skipUnless(os.environ.get("SPECDOC_CLI"), "select a trusted SpecDoc installation")
+    def test_specdoc_loader_checks_local_objects_scope_and_gap_consistency(self):
+        value = self.manifest_fixture()
+        source = value["sources"][0]
+        gap = {"code": "NO_GOVERNING_SOURCE", "message": "Manifest has no governing requirements source"}
+        for sample in (value, dict(value, sources=[], requiredGaps=[gap])):
+            self.write_manifest(sample)
+            status, result = self.invoke(verify=True)
+            self.assertEqual(status, 0, result.get("task_manifest"))
+            self.assertTrue(result["task_manifest"]["content_verified"])
+            self.assertEqual(result["task_manifest"]["required_gaps"], sample["requiredGaps"])
+        for name, override in (
+            ("scope", {"implementation": dict(value["implementation"], scope=[])}),
+            ("authority", {"sources": [{k: v for k, v in source.items() if k != "authority"}]}),
+            ("duplicate", {"sources": [source, source]}),
+            ("missing-gap", {"declaredGaps": ["unresolved"]}),
+            ("changed-blob", {"sources": [dict(source, sha256="a" * 64)]}),
+        ):
+            with self.subTest(name=name):
+                self.write_manifest({**value, **override})
+                status, result = self.invoke(verify=True)
+                self.assertEqual((status, result["task_manifest"]["status"]), (1, "invalid"))
+                self.assertTrue(result["task_manifest"]["identity_matches"])
+                self.assertFalse(result["task_manifest"]["content_verified"])
 
     def test_relative_paths_and_unknown_config_fields_fail(self):
         for data in ({**self.data, "commands": ["never execute"]},

@@ -19,14 +19,26 @@ the snapshot, so rollback does not restore the host NetworkManager checkout.
 
 ## Leases
 
-A domain in use carries a lease at `$XDG_RUNTIME_DIR/testvm/<domain>.lease`
-naming the session (`$TESTVM_OWNER`, else `$CLAUDE_CODE_SESSION_ID`, else
-Codex's `$CODEX_THREAD_ID`, else user@host), its pid (`$CLAUDE_PID`, the
-`codex` ancestor process, else the caller), and what it is doing. `testvm up|down|rollback|snapshot`
-and every `nm-vm` and `nmstate-vm` command that changes the guest claim it
-first and fail while another live session holds it. `testvm claim [why]` and `testvm release` manage
-it by hand; `testvm status` and `testvm domains` show it. A lease whose pid is
-gone is taken over; `TESTVM_FORCE=1` overrides a live one.
+Run `testvm claim [why]` before manual changes and `testvm release` when done.
+`testvm up|down|rollback|snapshot`, `vm-test` and guest-changing commands in
+`nm-vm` and `nmstate-vm` claim the domain first. `testvm status` and
+`testvm domains` show the holder. Coordinate across login accounts because
+leases only cover callers sharing `$XDG_RUNTIME_DIR/testvm/<domain>.lease`.
+
+The owner defaults to `user@host:pid` for the calling shell. All three
+wrappers use the same caller as a direct `testvm` command. An explicit
+`TESTVM_OWNER` takes precedence over `CLAUDE_CODE_SESSION_ID` and
+`CODEX_THREAD_ID`. Use distinct owner names for independent sessions.
+The lease tracks `CLAUDE_PID`, a Codex ancestor when available, or the
+caller. Run related commands from one long-lived shell or agent.
+
+Another live owner blocks a claim or release. A lease records the session
+and the active wrapper with their process start times. If the caller exits,
+the wrapper retains the lease through cleanup. Once both processes exit the
+lease is stale. Older leases without start times use PID liveness alone.
+If the lock fails or owner metadata is unreadable,
+inspect the runtime directory before retrying. `TESTVM_FORCE=1` overrides
+the owner check.
 
 `testvm domains` and `status` report a domain as `undefined` only when
 libvirt answers that it does not exist; a connection or permission failure
@@ -36,8 +48,13 @@ elapsed time every 5 seconds.
 ## vm-test
 
 `vm-test [options] -- cmd [args...]` runs one command against a known guest
-state and writes everything needed to judge the run to an evidence directory
-(default `~/.local/state/vm-test/<domain>-<UTC time>`):
+state and saves evidence in `~/.local/state/vm-test/<domain>-<UTC time>`
+by default. Use `-o` to select another directory.
+
+To link evidence to a trusted task pin, pair `-m /absolute/manifest.json`
+with `-r ORACLE`. The host [verifies the pin with SpecDoc](tools.md#verify-a-task-manifest)
+before claiming a VM. Check required gaps and merged authority separately.
+Use a new output directory for every run.
 
 1. claim the domain and roll back to `-s SNAP` (default `baseline-known-good`;
    `none` uses the guest as it is), stepping the guest clock afterwards
@@ -53,9 +70,18 @@ state and writes everything needed to judge the run to an evidence directory
 TESTVM_DOMAIN=nm-c10s vm-test -p tcpdump -f ./repro.sh -e /var/log/repro -- repro.sh --iterations 20
 ```
 
-`meta` records the domain, snapshot, lease, times, command, and exit
-(`setup-failed` or `interrupted` when the command did not finish). vm-test
-exits with the command's status, or 2 when setup failed.
+`meta` records the domain, snapshot, lease, times and command. Its `exit`
+field gives the command's status, or `setup-failed` or `interrupted` when
+the command did not finish.
+`journal_status`, `files_status` and `rollback_status` separately report
+`success`, `failed` or `skipped`. A missing field means the outcome is unknown.
+`rollback_status` describes the final rollback, skipped with `-k` or `-s none`.
+
+Collection is best effort. A missing requested file marks `files_status`
+as `failed`. Check `collect.log` and any partial files before using the
+results. The wrapper preserves the command's status on collection failures
+and returns 2 for setup or final rollback failures. A metadata write failure
+does not prevent rollback.
 
 ## Scenario scripts
 
