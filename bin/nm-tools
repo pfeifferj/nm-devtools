@@ -181,18 +181,28 @@ def describe(entry, roots, overrides):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--netfyr", type=Path, help="explicit netfyr checkout/worktree")
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Use SpecDoc context build for tracked declarations. For acceptance, verify merged Git "
+               "sources, run specdoc context pin, then context query with --manifest and --require-complete. "
+               "Only the project runner supplies test results. See docs/tools.md.",
+    )
+    parser.add_argument("--netfyr", type=Path, help="explicit netfyr implementation checkout")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("list", "search", "describe", "check"):
-        command = commands.add_parser(name)
+    for name, purpose in {
+        "list": "show the catalog including unavailable checks",
+        "search": "find checks matching all query words",
+        "describe": "inspect invocation, execution context, effects and evidence",
+        "check": "fail on missing prerequisites or unbound inputs without running the check",
+    }.items():
+        command = commands.add_parser(name, help=purpose, description=purpose)
         command.add_argument("--json", action="store_true", help="emit schema-v1 JSON")
         if name == "search":
             command.add_argument("query")
         if name in ("describe", "check"):
             command.add_argument("id")
             command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
-    doctor = commands.add_parser("doctor", help="inspect explicitly configured workspace context without running project commands")
+    doctor = commands.add_parser("doctor", help="inspect selected checkouts, SpecDoc CLI and MCP copies and prerequisites")
     doctor.add_argument("--config", type=Path, required=True)
     doctor.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)

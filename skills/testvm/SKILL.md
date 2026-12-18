@@ -1,9 +1,7 @@
 ---
 name: testvm
-description: "Operate the nmtest libvirt VMs used for NetworkManager and nmstate integration testing. Covers the testvm lifecycle wrapper (up/rollback/snapshot), the nm-vm and nmstate-vm deploy wrappers, the five VM domains (rawhide, rawhide-gnome, CentOS Stream 9/10/11), and how to reach them."
-when-to-use: "When deploying or testing NetworkManager or nmstate against a real VM, rolling back the VM, applying nmstate config states, needing a GNOME desktop rawhide VM, testing on CentOS Stream, running clients against the mock NM service, testing Wi-Fi against hwsim APs, or any mention of nm-vm, nm-rawhide, nm-c9s, nm-c10s, hwsim, the test VM, or 'the rawhide vm'."
+description: "Use the shared nmtest libvirt guests for NetworkManager, nmstate and netfyr backend or engine acceptance. Covers testvm leases, snapshots, rollback, vm-test evidence, nm-vm, nmstate-vm, Fedora Rawhide and GNOME, CentOS Stream guests, mock NM and hwsim Wi-Fi scenarios."
 allowed-tools: [Bash, Read]
-context: inline
 ---
 
 # testvm
@@ -12,13 +10,16 @@ Operational reference for the libvirt test VMs and their helper scripts. All run
 against `qemu:///system`; the user is in the `libvirt` group, so no `sudo` is
 needed for virsh/qemu-img. There is no passwordless sudo and no guestfs-tools.
 
-To find a VM-backed oracle, use `nm-tools --netfyr /path/to/netfyr describe
-backend.acceptance --json`. Discovery reads local metadata only: it does not
-contact, start, claim or restore a VM. The returned pytest invocation is for
-the guest, with required guest checkout, probe and result paths. Build and
-deploy the probe and suite, follow the lease workflow below, and collect
-evidence outside the guest before rollback. Unknown readiness is not a lease
-or an acceptance result. See [tool discovery](../../docs/tools.md).
+For netfyr, inspect `nm-tools --netfyr /path/to/netfyr describe
+backend.acceptance --json` for the full guest suite or `engine.acceptance`
+for engine-only cases when present. Read the selected checkout's
+`tests/integration/coverage.md`. Discovery checks local metadata only.
+It cannot start or claim a VM. The returned pytest command runs **only in
+the disposable guest** with absolute guest checkout, probe and result paths.
+Follow the lease workflow below, build and deploy the matching probe and
+complete suite, and retain JUnit, probe identity and kernel evidence outside
+the guest before rollback. When linking a pinned task, pair `vm-test -m FILE`
+with `-r` and the selected oracle ID. See [tool discovery](../../docs/tools.md).
 
 ## The VMs
 

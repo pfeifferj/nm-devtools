@@ -77,6 +77,22 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(entry["invocation"]["argv"], ["make", "test-quint-saved"])
         self.assertNotIn("quint", [command["name"] for command in entry["commands"]])
 
+    def test_host_checks_bind_the_selected_checkout_without_quint(self):
+        (self.netfyr / "scripts/test-quint.sh").unlink()
+        env = {"TAGS": "no-match", "SKIP_BUILD": "1", "TESTS_DIR": "/other"}
+        for name, argv in (("core.rust", ["cargo", "test"]), ("core.shell", ["make", "test"])):
+            with self.subTest(name=name):
+                status, result = self.invoke("search", " ".join(argv), env=env)
+                self.assertEqual(status, 0)
+                entry = next(e for e in result["oracles"] if e["id"] == name)
+                self.assertEqual(entry["context"], "host")
+                self.assertTrue(entry["invocation_bound"])
+                self.assertEqual(entry["invocation"]["cwd"], str(self.netfyr))
+                self.assertEqual(entry["invocation"]["argv"], argv)
+                self.assertFalse(any(p["status"] == "missing" for p in entry["prerequisites"] if p["kind"] == "file"))
+                if name == "core.shell":
+                    self.assertEqual(entry["invocation"]["environment"], dict.fromkeys(env, ""))
+
     def test_generated_parameters_and_version_requirement(self):
         _, data = self.invoke("describe", "executor.generated", "--param", "seed=42", "--param", "samples=64", "--param", "traces=32")
         entry = data["oracles"][0]
@@ -121,10 +137,35 @@ class DiscoveryTest(unittest.TestCase):
         _, data = self.invoke("describe", "backend.acceptance")
         entry = data["oracles"][0]
         self.assertEqual(entry["context"], "disposable_vm")
+        self.assertEqual(entry["invocation"]["environment"]["PYTEST_ADDOPTS"], "")
         self.assertFalse(entry["invocation_bound"])
         self.assertEqual(entry["unresolved_inputs"], ["guest_checkout", "guest_probe", "guest_results"])
         status, _ = self.invoke("describe", "backend.acceptance", "--param", "guest_probe=relative")
         self.assertEqual(status, 2)
+
+    def test_engine_selection_requires_engine_cases_and_guest_inputs(self):
+        status, result = self.invoke("check", "engine.acceptance")
+        self.assertEqual(status, 1)
+        self.assertFalse(result["oracles"][0]["invocation_bound"])
+        params = ("--param", "guest_checkout=/guest", "--param", "guest_probe=/probe",
+                  "--param", "guest_results=/results.xml")
+        status, result = self.invoke("check", "engine.acceptance", *params)
+        self.assertEqual(status, 0)
+        entry = result["oracles"][0]
+        self.assertEqual(entry["context"], "disposable_vm")
+        self.assertEqual(entry["invocation"]["environment"]["PYTEST_ADDOPTS"], "")
+        self.assertEqual(entry["invocation"]["cwd"], "/guest")
+        self.assertEqual(entry["invocation"]["argv"], [
+            "python3", "-m", "pytest", "tests/integration", "-m", "engine",
+            "--backend-probe", "/probe", "--disposable-environment", "--junitxml", "/results.xml"])
+        self.assertEqual(entry["evidence"]["task_context"]["oracle_id"], entry["id"])
+        (self.netfyr / "tests/integration/test_engine.py").unlink()
+        status, result = self.invoke("check", "engine.acceptance", *params)
+        self.assertEqual(status, 1)
+        self.assertEqual(result["oracles"][0]["readiness"], "missing")
+        status, result = self.invoke("check", "backend.acceptance", *params)
+        self.assertEqual(status, 0)
+        self.assertNotIn("engine", result["oracles"][0]["invocation"]["argv"])
 
     def test_unknown_id_fails_and_empty_search_is_explicit(self):
         status, data = self.invoke("describe", "missing")

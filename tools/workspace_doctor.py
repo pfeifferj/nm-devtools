@@ -121,7 +121,9 @@ def load_config(path):
         require("expected_commit" not in merged or isinstance(merged["expected_commit"], str) and re.fullmatch(OBJECT_ID, merged["expected_commit"]), "expected_commit must be a full Git object ID")
     specdoc = data.get("specdoc")
     if specdoc is not None:
-        require(isinstance(specdoc, dict) and set(specdoc) == {"checkout", "require_mcp"} and isinstance(specdoc["checkout"], str) and specdoc["checkout"] in checkouts and type(specdoc["require_mcp"]) is bool, "invalid specdoc fields")
+        require(isinstance(specdoc, dict) and {"checkout", "require_mcp"} <= specdoc.keys() <= {"checkout", "require_mcp", "require_parsers"}
+                and isinstance(specdoc["checkout"], str) and specdoc["checkout"] in checkouts
+                and type(specdoc["require_mcp"]) is bool and type(specdoc.get("require_parsers", True)) is bool, "invalid specdoc fields")
     if "task_manifest" in data:
         absolute(data["task_manifest"], "task_manifest")
     return data
@@ -226,39 +228,131 @@ def checkout_report(name, value, git):
 
 def installed_package(start, name):
     for root in (start, *start.parents):
+        if root.name == "node_modules":
+            continue
         candidate = root / "node_modules" / name / "package.json"
-        if candidate.is_file():
-            return candidate
+        try:
+            candidate.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        return candidate
     return None
 
 
-def specdoc_report(config, roots):
+def parser_report(engine, required_for, declared=None):
+    # index.js imports both parsers at module load. Resolve from the real
+    # context directory because MCP can use a link or a separate npm copy.
+    if engine["status"] != "found":
+        return []
+    start = Path(engine["path"]).parent
+    parsers = []
+    for name in ("tree-sitter", "tree-sitter-rust"):
+        item = {"name": name, "version": None, "path": None, "status": "missing",
+                "required_for": required_for, "runtime_support": "unknown"}
+        if declared is not None:
+            item["declared"] = declared.get(name)
+        try:
+            path = installed_package(start, name)
+            if path:
+                item["path"] = str(path.resolve())
+                value = read_json(path)
+                require(isinstance(value, dict), "invalid installed parser package metadata")
+                item.update(status="found", version=value.get("version"))
+        except (OSError, ValueError, RuntimeError) as error:
+            item["error"] = str(error)
+        parsers.append(item)
+    return parsers
+
+
+def specdoc_hashes(package, *, engine_only):
+    """Compare code and query files without loading modules or following links inside lib."""
+    lib = package / "lib"
+    require(not lib.is_symlink(), f"linked SpecDoc library: {lib}")
+    pending = [lib / "context"] if engine_only else [lib, package / "bin/specdoc.js"]
+    files = {}
+    remaining = MAX_FILE_BYTES
+    entries = 0
+    while pending:
+        path = pending.pop()
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            with os.scandir(path) as children:
+                for child in children:
+                    entries += 1
+                    require(entries <= 1024, f"too many SpecDoc files in {lib}")
+                    pending.append(Path(child.path))
+            continue
+        require(stat.S_ISREG(mode), f"not a regular SpecDoc file: {path}")
+        content = read_file(path)
+        remaining -= len(content)
+        require(remaining >= 0, f"SpecDoc library exceeds {MAX_FILE_BYTES} bytes: {lib}")
+        files[path.relative_to(package).as_posix()] = digest(content)
+    return files
+
+
+def specdoc_differences(cli, other, *, engine_only):
+    selected = specdoc_hashes(cli, engine_only=engine_only)
+    compared = specdoc_hashes(other, engine_only=engine_only)
+    return sorted(name for name in selected.keys() | compared.keys() if selected.get(name) != compared.get(name))
+
+
+def engine_identity(package):
+    if package is None:
+        return {"path": None, "status": "missing"}
+    engine = package / "lib/context/runtime.js"
+    if any(item.is_symlink() for item in (engine.parent.parent, engine.parent, engine)):
+        return {"path": str(engine), "status": "missing", "error": "linked file or directory inside SpecDoc package"}
+    return file_identity(engine)
+
+
+def path_cli_report(cli, search):
+    path = shutil.which("specdoc", path=search)
+    record = {"path": path, "resolved": None, "status": "missing" if not path else "unknown",
+              "same_cli_bytes": None, "differences": None}
+    if not path:
+        return record
+    try:
+        resolved = Path(path).resolve(strict=True)
+        record["resolved"] = str(resolved)
+        if resolved.parts[-2:] != ("bin", "specdoc.js"):
+            return record
+        package = resolved.parent.parent
+        metadata = read_json(package / "package.json")
+        if isinstance(metadata, dict) and metadata.get("name") == "specdoc-cli":
+            differences = specdoc_differences(cli, package, engine_only=False)
+            record.update(status="found", same_cli_bytes=not differences, differences=differences)
+    except (OSError, ValueError, RuntimeError) as error:
+        record["error"] = str(error)
+    return record
+
+
+def specdoc_report(config, roots, search):
     root = roots[config["checkout"]]
     cli = root / "cli"
     mcp = root / "mcp"
-    engine = cli / "lib/context/runtime.js"
     installed_engine = installed_package(mcp, "specdoc-cli")
-    mcp_engine = installed_engine.parent / "lib/context/runtime.js" if installed_engine else None
+    mcp_package = installed_engine.parent if installed_engine else None
     package = cli / "package.json"
     metadata = read_json(package) if package.is_file() else {}
     require(isinstance(metadata, dict) and isinstance(metadata.get("optionalDependencies", {}), dict) and isinstance(metadata.get("engines", {}), dict), "invalid SpecDoc package metadata")
-    parser = []
-    for name in ("tree-sitter", "tree-sitter-rust"):
-        path = installed_package(cli, name)
-        value = read_json(path) if path else {}
-        require(isinstance(value, dict), "invalid installed parser package metadata")
-        parser.append({"name": name, "declared": metadata.get("optionalDependencies", {}).get(name),
-                       "version": value.get("version"), "path": str(path.resolve()) if path else None,
-                       "status": "found" if path else "missing", "required_for": "local Rust context indexing", "runtime_support": "unknown"})
-    cli_identity = file_identity(engine)
-    mcp_identity = file_identity(mcp_engine) if mcp_engine else {"path": None, "status": "missing"}
+    cli_identity = engine_identity(cli)
+    mcp_identity = engine_identity(mcp_package)
+    parsers = parser_report(cli_identity, "local Rust context indexing", metadata.get("optionalDependencies", {}))
+    differences = None
+    if cli_identity["status"] == mcp_identity["status"] == "found":
+        try:
+            differences = specdoc_differences(cli, mcp_package, engine_only=True)
+        except (OSError, ValueError) as error:
+            mcp_identity["comparison_error"] = str(error)
     return {"checkout": str(root), "package": {"name": metadata.get("name"), "version": metadata.get("version"),
             "node_required": metadata.get("engines", {}).get("node")},
             "cli": {"entrypoint": file_identity(cli / "bin/specdoc.js"), "engine": cli_identity},
-            "mcp": {"required": config["require_mcp"], "entrypoint": file_identity(mcp / "server.js"), "engine": mcp_identity},
-            "same_engine_bytes": cli_identity.get("sha256") == mcp_identity.get("sha256") if cli_identity.get("sha256") and mcp_identity.get("sha256") else None,
-            "parsers": parser, "runtime_support": "unknown",
-            "guidance": "Package metadata and engine bytes were inspected without loading JavaScript or native modules. Node version, native ABI, MCP transport and context operation support remain unknown; use the selected checkout's documented checks."}
+            "mcp": {"required": config["require_mcp"], "entrypoint": file_identity(mcp / "server.js"), "engine": mcp_identity,
+                    "parsers": parser_report(mcp_identity, "MCP server startup")},
+            "same_engine_bytes": None if differences is None else not differences, "engine_differences": differences,
+            "path_cli": path_cli_report(cli, search),
+            "parsers": parsers, "require_parsers": config.get("require_parsers", True), "runtime_support": "unknown",
+            "guidance": "Compare the selected CLI's lib/context with MCP and its bin/specdoc.js and lib with the PATH package. Choose the selected CLI if copies differ. Node version, native ABI, MCP connection and operation support remain unknown."}
 
 
 def merged_report(config, roots, git):
@@ -328,7 +422,7 @@ def inspect(config_path, tool_root):
     if "merged_specs" in data:
         result["merged_specs"] = merged_report(data["merged_specs"], roots, git)
     if "specdoc" in data:
-        result["specdoc"] = specdoc_report(data["specdoc"], roots)
+        result["specdoc"] = specdoc_report(data["specdoc"], roots, search)
     if "task_manifest" in data:
         result["task_manifest"] = manifest_report(data["task_manifest"])
     missing = ["checkout:" + c["id"] for c in checkouts if c["required"] and c["status"] != "found"]
@@ -339,11 +433,14 @@ def inspect(config_path, tool_root):
         specdoc = result["specdoc"]
         if specdoc["cli"]["entrypoint"]["status"] == "missing" or specdoc["cli"]["engine"]["status"] == "missing":
             missing.append("specdoc:cli")
-        if data["specdoc"]["require_mcp"] and (specdoc["mcp"]["entrypoint"]["status"] == "missing" or specdoc["mcp"]["engine"]["status"] == "missing"):
-            missing.append("specdoc:mcp")
-        if data["specdoc"]["require_mcp"] and specdoc["same_engine_bytes"] is False:
-            missing.append("specdoc:shared-engine")
-        missing.extend("specdoc:" + p["name"] for p in specdoc["parsers"] if p["status"] == "missing")
+        if specdoc["mcp"]["required"]:
+            if specdoc["mcp"]["entrypoint"]["status"] == "missing" or specdoc["mcp"]["engine"]["status"] == "missing":
+                missing.append("specdoc:mcp")
+            elif specdoc["same_engine_bytes"] is not True:
+                missing.append("specdoc:shared-engine")
+            missing.extend("specdoc:mcp:" + p["name"] for p in specdoc["mcp"]["parsers"] if p["status"] == "missing")
+        if specdoc["require_parsers"]:
+            missing.extend("specdoc:" + p["name"] for p in specdoc["parsers"] if p["status"] == "missing")
         specdoc["node"] = {"path": shutil.which("node", path=search), "version": "unknown"}
         if not specdoc["node"]["path"]:
             missing.append("specdoc:node")

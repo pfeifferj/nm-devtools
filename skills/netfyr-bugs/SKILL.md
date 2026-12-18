@@ -14,19 +14,20 @@ Capture the reported input, observed result, and relevant environment. Build a
 focused test that fails on the reported behavior before applying a fix. A build
 failure or missing prerequisite does not demonstrate the reported bug.
 
-For Linux network evidence, use the
-[network diagnostics workflow](../network-diagnostics/SKILL.md). Analyze an
-existing sos report before requesting fresh collection, retain its source and
-capture time, and keep missing or unsupported evidence explicit. Diagnostic
-findings help target reproduction; they do not establish a violated requirement
-or a passing test. Preserve existing guest evidence outside the VM before using
-a reproduction workflow that resets it. Collect fresh evidence on the affected
-system and namespace; analyst-host state cannot replace a missing snapshot.
+For Linux network evidence use the network-diagnostics skill when installed.
+Analyze an existing sos report before requesting fresh collection. Keep its
+source and capture time, preserve guest evidence before rollback and collect
+any missing state on the affected system and namespace. A diagnostic finding
+guides reproduction. It cannot establish a violated requirement or a passing test.
 
-Use `trace` on the affected file or symbol, then `get` and `neighbors` on its
-spec. Inspect graph freshness and file-level attribution. Compare the merged
-requirement with the board's `/changes` history when behavior or approval text
-has moved; check for a replacement spec before using a retired requirement.
+For a known path or symbol, use scoped MCP `trace` or CLI `context trace`
+and inspect the introducing diff. Use `neighbors` for dependencies and
+supersession. For a behavior with no known anchor start with task context.
+Check the owning namespace and merged Git sources. Pin the governing requirements
+and use strict `context query` or MCP `context` before judging conformance.
+Pass the same manifest to subsequent graph reads, including `get` for omitted
+sections. Use `spec changes` only to investigate board revisions. If the graph
+is unavailable, use source and Git history and record the coverage gap.
 
 If no requirement covers the behavior, identify the specification gap and any
 existing documented contract. Continue diagnosis without inventing a requirement
@@ -34,10 +35,12 @@ or silently changing the intended behavior.
 
 ## Fix and verify
 
-Choose the test layer for the failure: Rust unit tests for isolated logic,
-shell integration tests for CLI and system interactions. Assert observable
-output or state, and follow the repository's tags, binary lookup, namespace,
-and missing-prerequisite conventions.
+Use `nm-tools --netfyr "$REPO" describe ID --json` to check the runner and
+its effects. Use `core.rust` for isolated logic and crate APIs, `core.shell`
+for the host shell suite and the [testvm workflow](../testvm/SKILL.md) for
+live backend or engine acceptance. Never run the guest pytest command on the
+host. Assert observable output or state. Check that the reproducer ran even
+when the command exited successfully.
 
 Fix the cause, rerun the regression test, and run the affected suite. Check that
 the test fails with the correction removed when this has not already been
@@ -49,5 +52,7 @@ that the cause was fixed. Use repeated runs when needed to assess stability.
 
 Commit descriptions name the violated requirement and explain the behavior
 change. Follow the project's `Spec:` and, when applicable, `Fixes:` trailers.
-Use `implements netfyr/specs#N` only when the change completes that spec.
+An ordinary regression fix does not close a spec again. Only use
+`specdoc spec trailers PATH --namespace netfyr/specs --complete` for a
+core feature that this change actually completes.
 Do not add a user-facing changelog entry for internal test or tooling changes.

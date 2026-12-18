@@ -5,6 +5,11 @@ description: Build or review netfyr terminal interfaces using the shared Ratatui
 
 # netfyr TUI design
 
+For feature requirements use the [netfyr workflow](../netfyr/SKILL.md)
+with namespace and publication repository `netfyr/tui`. Verify dependencies
+on core behavior separately in `netfyr/specs`. An empty board search does
+not transfer ownership of a terminal feature to core.
+
 Locate the selected `netfyr-design` checkout from the target workspace or its
 configuration, not this skill's installation directory. Ask for its location only
 if it cannot be resolved. Paths below are relative to that checkout.

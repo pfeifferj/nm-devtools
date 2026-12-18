@@ -1,174 +1,118 @@
 ---
 name: netfyr
-description: "Work on netfyr specs and implementations using SpecDoc's context graph and read API, project spec references, and test conventions. Use when tracing code to requirements, reading or revising a spec, or preparing a netfyr change."
+description: "Work on netfyr core, TUI and Cockpit specs or implementation. Select the owning project, retrieve merged requirements with SpecDoc, map code to specs, choose tests and prepare contribution references."
 ---
 
 # netfyr development
 
-These conventions apply to netfyr implementation and spec repositories. Read
-the target checkout's `CONTRIBUTING.md`, relevant specs, and current checks;
-other repositories have their own contribution rules.
+Read the target checkout's `AGENTS.md` and `CONTRIBUTING.md` where present.
+Check its actual files, branch, changes and intended base before choosing
+commands. A local branch can lag the default branch. Keep the selected checkout
+and report missing capabilities. Never create or switch to a worktree to find a tool.
 
-## Find an executable check
+## Choose the source and tool
 
-Use `nm-tools` from this skill's nm-devtools checkout to find oracles before
-choosing a test workflow:
+| Question | Required route |
+|---|---|
+| Who owns this feature, what blocks it or what is planned? | Use the owning board's roadmap or `GET /api/roadmap`. Verify dependencies in the implementation. |
+| What is on the board or changed since approval? | Use CLI `spec list`, `spec get`, `spec revisions` or `spec changes`. Treat the result as a proposal until verified in Git. |
+| What is still open in Discussion? | Use `discussion get` if present, otherwise board `GET /api/note/<id>/review`. Check all pages and linked specs. Bot `review get` covers inline comments. |
+| Which requirements govern implementation or review? | Resolve the merged publication commit, inherited rules and dependencies. Use CLI `context pin` and strict manifest retrieval for acceptance. |
+| Which files, symbols or commits relate to a requirement? | Use a scoped SpecDoc MCP read tool if connected, otherwise CLI `context`. Start with task `context` (CLI `query`) and known anchors. Inspect source and Git diffs for actual behavior. |
+| What checks are declared? | Use `context build` or MCP `build` for tracked declarations and the target runner for exact semantics. |
+| Which check can I run and where? | Use the selected nm-devtools `nm-tools` catalog below, then the project runner. |
+| Does a proposed split transfer all obligations? | Run CLI `context preview --config BUNDLE --require-valid` or MCP `preview` with `require_valid`. Review old and new contracts manually for meaning and gaps. |
+| Is the goal to change a note or comment on it? | Use the authorized author or bot workflow in the [SpecDoc skill](../specdoc/SKILL.md). A request to inspect, draft or review alone grants no permission to post. |
 
-```sh
-nm-tools --netfyr /path/to/netfyr search "executor cancellation" --json
-nm-tools --netfyr /path/to/netfyr describe executor.saved --json
-```
+Use [netfyr SpecDoc access](references/specdoc.md) for project selection,
+examples and handoffs. Core code in `netfyr/netfyr` uses `netfyr/specs`.
+Terminal and Cockpit work use `netfyr/tui` and `netfyr/cockpit` respectively.
+Read cross-project contracts where the behavior crosses a boundary. Resolve
+each source in its own namespace. Never promote legacy copies, a local proposal,
+current board status or a branch name to merged authority.
 
-Inspect the explicitly configured workspace with
-`nm-tools doctor --config /absolute/workspace-tools.json --json` before relying
-on a checkout or tool. Copy and edit `tools/workspace.example.json`; there is no
-implicit sibling lookup. The doctor reports Git identity, dirty/untracked files,
-configured merged-source hashes, required/optional prerequisites and static
-SpecDoc CLI/MCP engine identity. It never runs project checks, installs anything,
-contacts a VM or starts services. Present files and packages leave runtime
-readiness unknown.
-
-Select the explicit netfyr worktree being tested. Read the returned execution
-context, limitations, prerequisites, cwd, argv and environment before invoking
-the existing runner. `check ID` inspects local presence only. Saved replay and
-generated replay cover the bounded executor model; `backend.acceptance`
-describes guest-only Linux checks. Read `summary.json` and the completion
-receipt after Quint runs. The [discovery guide](../../docs/tools.md) defines the
-JSON and result workflow.
-
-Use `specdoc context build --repo /path/to/netfyr --format json` or MCP `build`
-to discover tracked build/test/CI declarations and their source evidence. Copy a
-returned node ID to inspect one-hop relationships. This offline read does not
-execute checks; `complete` describes the selected declarations, not runtime
-readiness, requirement coverage or a passing result. Read its gaps and limits,
-then use the selected oracle's execution and evidence contract.
-
-For an existing VM workflow,
-`vm-test -m /absolute/task.manifest.json -r backend.acceptance` retains context
-identity beside its normal evidence; it does not establish requirement
-conformance. Other runners currently require an explicit external provenance
-link; do not assume the same flags or environment variables exist.
-
-## Find the requirements
-
-- [netfyr/specs](https://github.com/netfyr/specs) holds merged requirements.
-  Read applicable top-level specs, the feature spec, and its dependencies.
-- [The SpecDoc board](https://specs.josie.cloud) holds notes under review and
-  later revisions. Notes are edited at [md.josie.cloud](https://md.josie.cloud).
-- [netfyr/netfyr](https://github.com/netfyr/netfyr) holds the implementation.
-  `Spec:` trailers name spec paths; `implements netfyr/specs#N` links completing
-  commits to the spec's original PR number.
-
-For graph setup, queries, revision comparisons, or HTTP access, read
-[SpecDoc access](references/specdoc.md). Authoritative references:
-[context graph](https://specdoc.josie.cloud/context-graph/),
-[read API](https://specdoc.josie.cloud/api/), and
-[spec lifecycle](https://specdoc.josie.cloud/spec-lifecycle/).
-
-Start with packaged `specdoc context query TASK --repo /path/to/netfyr` or
-MCP `context` with the task and known spec anchors. Use `context get`/MCP `get`
-for omitted whole sections and `context trace`/MCP `trace` for history links.
-Inspect source authority, freshness, required gaps and omissions before claiming
-complete conformance. A receipt only identifies fully returned text: pass it in
-`seen` while that text is still available. After compaction or delegation,
-retrieve the text again instead of carrying unread receipts into the new agent.
-Traces keep `Spec:` contributions separate from `implements` completion. A
-contribution needs an explicit manifest mapping or selected board metadata with
-an exact namespace/path mapping; unknown or ambiguous paths stay
-unresolved. Filename digits never supply a PR number. These are file-history
-associations, not proof that a symbol satisfies a requirement.
-
-For a reproducible task, use the explicitly selected SpecDoc checkout's
-`context pin` to create a pinned manifest. Query/get with `--manifest FILE` and
-use `--require-complete` for acceptance retrieval. Handoffs retain the manifest
-bytes and ID, implementation base, governed requirements, selected dependencies,
-owned paths, unresolved gaps and actual evidence paths. Each receiving agent
-retrieves the needed text.
-Mutable board proposals do not replace the pinned merged baseline.
-
-Use the merged spec for implementation acceptance. A board body is its current
-publishable text and may contain an unmerged revision. Compare revisions when
-the requirement changed, and follow `supersedes` links before treating an old
-spec as current.
+If the graph is unavailable, continue from the selected merged Git files,
+history and code. Report the exact revision and missing evidence. Do not claim
+strict retrieval or complete conformance with unresolved sources. For design
+work follow the [TUI](../netfyr-tui-design/SKILL.md) or
+[web](../netfyr-web-design/SKILL.md) skill for shared components and interactions.
 
 ## Write or revise a spec
 
-Use the board's feature or top-level template and the namespace's `roles.yml`
-for layout, areas, and approval rules. Feature specs use acceptance scenarios,
-stable `FR-nnn` requirements, and measurable `SC-nnn` success criteria.
-Preserve existing IDs when revising requirements.
+Use the owning project's template and roles. Keep stable requirement and
+success criterion IDs, measurable outcomes and acceptance scenarios. Preserve
+review attribution. Read the complete changed sections and governing contracts,
+resolve inconsistencies and proofread before submitting. Keep ticket keys,
+links and status out of specs. Compare dependencies and supersession against
+the merged files before retiring any responsibility.
 
-For a split, replacement or changed responsibility, use the selected SpecDoc
-checkout's `context preview --config BUNDLE --format json` or MCP `preview`.
-The offline bundle compares exact Git/hash-guarded candidate sources and records
-changed-obligation dispositions, provider capabilities and typed relationships.
-Use `--require-valid` for its declared structural checks. Inventory review remains
-caller-declared and semantic preservation remains unverified; preview results
-do not approve, publish or retire a spec. Keep unresolved transfers visible.
+An in-place revision keeps its publication reference and path. A replacement
+has its own reference. Follow the [spec lifecycle](https://specdoc.josie.cloud/spec-lifecycle/)
+for approval and publication. Typing a name into frontmatter grants no approval.
+Use `python3 .github/validate.py` in the core specifications checkout for
+published file changes when present. It cannot approve a draft.
 
-The board records approvals made through its editor integration and publishes
-when its approval and thread-resolution conditions are met. Typing a name into
-`approved-by` does not approve a spec. Read the lifecycle documentation when
-changing review state; the graph and public read API do not submit approvals.
+## Reference a core change
 
-The board creates spec PRs with frontmatter removed and CriticMarkup resolved.
-An in-place revision keeps the original spec reference and path; a replacement
-gets its own reference and `supersedes` relation. For merged history, use
-`namespace` and `specPath` from the API to find the file in the specs repo.
-Run that repo's `python3 .github/validate.py` for spec-file changes.
+Apply the merged [core reference contract](https://github.com/netfyr/specs/blob/main/workspace/009-spec-references-in-commits-and-pull-requests.md)
+at the selected revision. Check for drift in contribution examples and hooks.
+One feature PR advances one governing spec. Several PRs can advance that spec.
 
-## Implement and reference a spec
+- Generate the final paragraph's `Spec:` line with `specdoc spec trailers PATH
+  --namespace netfyr/specs`. Use the published path without `.md`, including
+  its directory. The PR description ends with the same declaration.
+- For completion only, add `--complete`. Put the resulting `Implements: netfyr/specs#N`
+  on the last spec-bearing commit and match it in the completing PR description.
+  Check an existing pair with `--check-ref 'netfyr/specs#N'` and independently
+  verify that the original merged PR added the path. Never copy a legacy
+  colonless closer, quote a completion in prose, or close a partial change,
+  top-level rule or trait.
+- For maintenance that preserves behavior and implements no requirement,
+  use `No-Spec: <reason>` where the selected contract permits it. A maintenance-only
+  PR uses that declaration too. Do not combine it with a feature declaration
+  or completion in one message. Check the diff against the reason.
+- Check `scripts/check-spec-ref.sh` and its supported flags only if present.
+  If absent, inspect the entire nonempty commit range and PR description
+  directly. Report any conflict between policy and tooling. Do not assume a
+  reference hook runs. Honor repository sign-off requirements.
+- Add `Fixes: HASH12 ("COMMIT SUBJECT")` for a known introducing commit.
+  Explain the change and why. Keep verification in chat or review evidence,
+  outside commit messages and PR descriptions. Reserve the Unreleased changelog
+  for behavior and compatibility users or packagers need to know, citing the
+  governing path in parentheses where applicable.
 
-netfyr's contribution rules allow local implementation while a spec is under
-review. Its pre-push check requires referenced specs to exist in the merged
-specs repository. Check the actual reference before publishing implementation
-work; this requirement does not prevent local investigation, tests, or review.
+## Select and run checks
 
-Keep one spec per implementation PR. Read dependencies and identify missing
-ones instead of silently taking over their implementation. Connect the changed
-behavior and tests to the relevant acceptance scenarios, FRs, and SCs.
+Use the same nm-devtools checkout for the executable, catalog and skills.
+Set `NM_DEVTOOLS` to its absolute path. For workspace, source or installation
+questions, inspect an explicit configuration based on `tools/workspace.example.json`.
 
-| artifact | reference |
-|----------|-----------|
-| non-exempt commit | exactly one `Spec: area/NNN-slug` in the final paragraph, without `.md` |
-| PR description | the same `Spec:` trailer as its commits |
-| completing commit only | additionally `implements netfyr/specs#N`, using the original spec PR number |
-| regression fix | `Fixes: HASH12 ("COMMIT SUBJECT")` when an introducing commit is known |
-| user-visible changelog entry | spec path in parentheses under `[Unreleased]` |
+```sh
+"$NM_DEVTOOLS/bin/nm-tools" doctor --config "$WORKSPACE_CONFIG" --json
+"$NM_DEVTOOLS/bin/nm-tools" --netfyr "$REPO" search "core shell" --json
+"$NM_DEVTOOLS/bin/nm-tools" --netfyr "$REPO" describe core.shell --json
+"$NM_DEVTOOLS/bin/nm-tools" --netfyr "$REPO" check core.shell --json
+```
 
-The completing commit is the last non-exempt commit in its PR; partial work
-has no `implements` trailer. The area prefix in a `Spec:` path is optional.
-A bare `implements #N` resolves in the wrong repo.
-Check current exemptions and reference rules with
-`scripts/check-spec-ref.sh --msg FILE` or `--range BASE..HEAD`;
-`VERIFY_SPEC_EXISTS=1` enables remote resolution. These commands validate
-references; they do not publish changes.
+Read the execution context, prerequisites, effects, unresolved inputs, cwd,
+argv, environment and evidence contract before running a selected check.
+`doctor` inspects checkouts and static tool identity. `check` inspects presence
+and parameter binding. Neither runs tests. For past executions match the
+revision, command, selected cases, environment and artifacts to the claimed run.
+If no entry fits, use the selected project's documented runner and state its limits.
 
-A requirement mismatch needs a spec correction or an implementation correction.
-Explain which is needed and continue independent work while it is resolved.
-Changelog entries describe changes users or packagers notice; internal tooling
-and test scaffolding do not require one.
+| Behavior | Runner and evidence |
+|---|---|
+| Pure Rust logic and crate APIs | `core.rust`, `cargo test`. Use adjacent unit tests for logic and crate integration tests for public APIs. |
+| Core build and shell behavior | `core.shell`, `make test`. For focused runs `TAGS=build,meta` means either and `TAGS=meta+policy` means both. Verify actual selection. Zero matches can exit successfully. |
+| Real Linux backend or engine behavior | `backend.acceptance` for the complete guest suite, `engine.acceptance` for engine-only cases where present. Use the [testvm skill](../testvm/SKILL.md) and target `tests/integration/coverage.md`. Run pytest only in a leased disposable VM. Inspect independent kernel observations and retain evidence outside the guest before rollback. |
+| Bounded executor model | Only where supported, start with `executor.saved`. Use `executor.generated` for fresh Quint traces. Check the summary and completion receipt. |
+| Isolated action and connectivity measurements | Use [transitions](../transitions/SKILL.md) for rootless namespace cases. Reproducibility alone cannot establish a correct outcome. |
 
-## Tests and runtime checks
-
-- Unit tests are `#[cfg(test)]` modules beside Rust code. Shell integration tests
-  in `tests/*.sh` exercise binaries and system behavior.
-- Shell test tags belong in the first ten lines. Put helpers in `tests/lib/`,
-  and locate binaries through `NETFYR_TARGET_DIR` with the repository fallback.
-- A missing prerequisite fails the test; it must not exit successfully as a skip.
-  Use isolated namespaces and private temporary files for network tests.
-- Reproduce a bug with a test that fails on the reported behavior, then verify
-  the correction. Map coverage to requirement IDs where that helps review.
-
-Run `make test`, `cargo test`, `cargo fmt --check`, and `make clippy` as
-appropriate for the changed code and current workspace. `make test TAGS=ipv4,routing`
-selects either tag; `TAGS=ipv4+routing` requires both. If the workspace has no
-crates, report that limitation rather than claiming its Rust code was tested.
-
-For apply paths and changed observations, verify behavior against a real kernel.
-Use `unshare -rn` when sufficient; use a test VM for system services, reboot, or
-device-specific behavior. Consult the available `testvm` skill before operating
-shared test VMs.
-
-Related workflows: [PR review](../netfyr-review/SKILL.md) and
-[bug fixes](../netfyr-bugs/SKILL.md).
+For core submissions check `cargo fmt --check`, `cargo test`, `make test` and
+`make clippy`. Use shell tags within ten lines, helpers in `tests/lib/` and
+`NETFYR_TARGET_DIR` for built binaries. Missing prerequisites must fail.
+Match acceptance scenarios, FRs and SCs to actual results. See the
+[discovery guide](../../docs/tools.md) for parameters and evidence retention,
+[bug fixes](../netfyr-bugs/SKILL.md) for reproduction and
+[PR review](../netfyr-review/SKILL.md) for verdicts.

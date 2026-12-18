@@ -10,20 +10,26 @@ Read the [netfyr workflow](../netfyr/SKILL.md) for contribution rules and
 
 ## Establish the baseline
 
-Resolve the requested PR, branch, or commit and its base. Read the commit
-messages and run `scripts/check-spec-ref.sh --range BASE..HEAD` in an
-implementation checkout. Read the named merged spec, applicable top-level
-specs, and dependencies.
+Resolve the requested PR, branch or commit and its base. Verify that the
+checkout and graph cover the requested revision. Otherwise inspect exact
+Git objects and diffs. Read the full commit messages and PR description.
+If `scripts/check-spec-ref.sh` exists, check the supported flags and run it
+on the nonempty review range. Otherwise inspect declarations directly.
+Check a completion with `specdoc spec trailers PATH --namespace NS --check-ref REF`
+and independently verify the original merged PR added that file. Apply the
+merged reference rules even when hooks or older examples lag.
 
-Use `get` for the spec and `trace` for changed files. Check index freshness,
-resolve ambiguous symbol IDs, and follow supersession links. Traces connect
-whole files to spec-linked commits; inspect the diff to determine which
-requirements the change actually affects.
+For implementation review select the merged spec, applicable top-level rules
+and dependencies. Use CLI `context pin` and `context query TASK --manifest FILE
+--require-complete` or the equivalent MCP `context` read of the pinned selection.
+Check authority, index freshness, omissions and required gaps. Keep the same
+manifest for `get` on omitted sections, `trace` on changed files and
+`neighbors` on dependencies or replacements. Resolve ambiguous symbols in
+source. Traces only connect whole files to commits. Check the actual diff.
 
-If the board text differs from the merged file, inspect `/changes` or the
-spec repo's history. A pending revision is not an already-merged requirement.
-Missing provenance limits the conformance verdict; continue useful code and
-test review while identifying the missing reference.
+Use `spec changes` for board snapshot differences and Git for landed changes.
+If tools or evidence are missing, continue useful review against available
+sources and explicitly limit the conformance verdict.
 
 ## Review the change
 
@@ -42,17 +48,27 @@ Size additional code review to the change. Use an available `deep-review` skill
 when a broader audit is useful; it is not a prerequisite for reading a small PR.
 Style preferences alone do not block a correct change.
 
-For a spec PR, compare the generated file with the reviewed publication:
-requirements, accepted suggestions, path, and references must survive conversion.
-Use the revision comparison when reviewing an amendment. Raise design changes
-on the spec itself; a pending amendment does not establish conformance.
+For a spec PR compare the generated file with the reviewed publication.
+Check requirements, accepted suggestions, path and references. Use
+`spec revisions` and `spec get ID --revision TIME` for raw review markup.
+For a split or replacement check the change bundle with `context preview`
+and verify transferred obligations in both contracts. A pending amendment
+does not establish conformance.
+
+Use `discussion get` when available or the board's review GET route for general
+threads and shared findings. Read each affected spec. Keep findings local unless
+asked to post. For authorized inline bot feedback first use `review get` and follow the
+[SpecDoc write rules](../specdoc/SKILL.md). Name the failing case and ask
+for the specific change. Recheck the exact outgoing wording against the
+target spec. Do not send research notes or expand approved wording.
 
 ## Verify and report
 
-Run checks relevant to the changed code. Apply paths and changed kernel
-observations need an isolated namespace or VM test. Use the cheapest environment
-that exercises the behavior. For VM work, follow the `testvm` lease and lifecycle
-instructions; account for NetworkManager or other services owning the same links.
+Use `nm-tools` to identify the relevant runner. Verify host test selection
+and use a disposable VM for backend or engine pytest, following the
+[testvm](../testvm/SKILL.md) lease and lifecycle instructions. Account for
+other services owning the same links. A build declaration, an empty selection
+or a successful prerequisite check supplies no runtime evidence.
 
 Report the spec and revision reviewed, findings with file/line and requirement
 references, tests actually run, and unresolved coverage or environment limits.

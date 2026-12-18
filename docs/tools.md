@@ -7,24 +7,34 @@ directory. A copied executable needs `NM_DEVTOOLS` pointing at its source checko
 
 ```sh
 nm-tools list
-nm-tools --netfyr /path/to/netfyr search "executor cancellation" --json
-nm-tools --netfyr /path/to/netfyr describe executor.saved --json
-nm-tools --netfyr /path/to/netfyr check executor.saved --json
+nm-tools --netfyr /path/to/netfyr search "core shell" --json
+nm-tools --netfyr /path/to/netfyr describe core.shell --json
+nm-tools --netfyr /path/to/netfyr check core.shell --json
 ```
 
 `NM_DEVTOOLS` takes precedence over the executable's real checkout. Netfyr is
 always selected explicitly with `--netfyr`; discovery never guesses a sibling
-checkout. This works from another directory and with linked Git worktrees.
+checkout. Use the absolute path of the implementation under test.
 Search is case-insensitive: every space-separated word must occur in an oracle's
 ID, title, description or intent terms. An empty result is explicit.
 
 | ID | Evidence | Execution context |
 |----|----------|-------------------|
-| `executor.saved` | Nine saved model scenarios replayed against Rust | Host, no Quint |
+| `core.rust` | Rust unit, public API and documentation tests | Host, `cargo test` |
+| `core.shell` | Build and host shell checks | Host, `make test` |
+| `executor.saved` | Saved model scenarios replayed against Rust | Host, no Quint |
 | `executor.generated` | Newly simulated Quint traces replayed against Rust | Host, Quint 0.33.0 |
 | `transitions.measure` | Observed state and connectivity around an action | Rootless network namespaces |
 | `transitions.selftest` | Two reproducible measurements plus any declared expectations | Rootless network namespaces |
-| `backend.acceptance` | Public backend behavior and independent Linux observations | Root inside a disposable VM |
+| `backend.acceptance` | Full integration suite, including engine cases when present | Root inside a disposable VM |
+| `engine.acceptance` | Only cases marked `engine`, with independent Linux observations | Root inside a disposable VM |
+
+For the full host shell suite use the catalog environment. It clears inherited
+`TAGS`, `TESTS_DIR` and `SKIP_BUILD`. For a focused run use the checkout's
+`make test TAGS=...` directly and inspect the selected scripts. The runner can
+exit successfully with zero matches. For engine and executor checks first
+confirm the selected checkout contains the cases, scripts and Make targets
+the entry needs. A missing entry or prerequisite never selects another checkout.
 
 ## Discovery JSON
 
@@ -69,7 +79,7 @@ Do not treat the sample's branch-specific files as present on another branch.
 The schema-v1 `workspace-doctor` report contains:
 
 - Canonical checkout roots, full HEADs, branch or explicit detached state,
-  tracked changes and untracked paths, including linked Git worktrees.
+  tracked changes and untracked paths.
 - File and command presence, required versus optional missing prerequisites,
   and `unknown` runtime/version support. Optional missing capabilities do not
   make the doctor fail.
@@ -77,11 +87,9 @@ The schema-v1 `workspace-doctor` report contains:
   source. An optional `expected_commit` must match the full resolved commit.
   This is a caller-selected authority assertion; local Git does not prove
   remote freshness or forge merge status. No fetch occurs.
-- When `specdoc` is configured, CLI/MCP entrypoint and shared-engine hashes,
-  whether their bytes agree, Node presence, and installed Rust parser package
-  versions from JSON metadata. These optional npm packages are prerequisites
-  for local Rust context indexing. The doctor never loads JavaScript, native
-  modules or package scripts; ABI and actual operation support remain unknown.
+- With `specdoc` configured, entrypoint and runtime hashes, Node presence,
+  parser package metadata and the comparisons below. No JavaScript, native
+  module or package script is loaded.
 - Optional `task_manifest: "/absolute/task.manifest.json"` file SHA256,
   identity, source selection and gaps. A manifest whose identity or required
   structure does not check out is `invalid`.
@@ -102,9 +110,39 @@ other version probes, installs, network access, VMs, namespaces or services.
 Executable names are inspected in absolute PATH directories; paths and JSON
 values are never shell commands.
 
-Use `nm-tools` from the explicitly selected checkout containing its catalog and
-doctor implementation. The selected SpecDoc checkout's command schema describes
-its context interfaces; installed copies can differ from the source checkout.
+### Choose a SpecDoc copy
+
+Run the doctor from the selected nm-devtools checkout. Keep `NM_DEVTOOLS`
+consistent with that executable. Use the `specdoc` config block for a source
+checkout containing `cli/` and optionally `mcp/`.
+
+- `specdoc.same_engine_bytes` compares the selected CLI's entire `lib/context/`
+  with the CLI package resolved from the MCP directory. `engine_differences`
+  names changed, missing or extra files. A matching `runtime.js` alone is
+  insufficient. Set `require_mcp` to true only for tasks requiring the local
+  adapter. Missing entrypoints, unreadable comparisons and mismatches then fail
+  inspection. This cannot establish that the client is connected.
+- `specdoc.path_cli` reports the PATH launcher and resolved file. For a
+  recognized `specdoc-cli` package it compares `bin/specdoc.js` and `lib/`
+  against the selection. `same_cli_bytes` is null for an unavailable comparison,
+  including an unknown wrapper. PATH drift is informational. Use
+  `node /absolute/specdoc/cli/bin/specdoc.js` for the selected source and
+  check its command schema. A matching version alone cannot establish parity.
+- Comparisons cover regular files, with limits of 1,024 directory entries
+  and 16 MiB per compared tree. Links inside `lib/` prevent a positive match.
+  Dependency versions, parser ABI and server capabilities remain separate checks.
+- `require_parsers` defaults to true for Rust graph reads. Set it to false
+  for CLI public reads, pinning, build discovery or change preview without
+  indexing. Missing parser metadata remains visible. For a remote-only CLI
+  installation without source, omit the `specdoc` block and use the CLI's
+  offline help and schema. The MCP server loads parsers at startup.
+  `specdoc.mcp.parsers` checks them relative to its resolved package.
+  When `require_mcp` is true, those packages are required even when CLI
+  `require_parsers` is false.
+
+See the [SpecDoc workflow](../skills/specdoc/SKILL.md) for CLI, stdio MCP and
+HTTP selection. The [netfyr reference](../skills/netfyr/references/specdoc.md)
+maps project namespaces, implementation checkouts and publication repositories.
 
 ## Bind parameters
 
@@ -163,7 +201,7 @@ execution contract before running it. Pin governing requirements with
 `specdoc context pin` and use `context query --manifest FILE --require-complete`
 for acceptance retrieval. Trace history separately distinguishes `Spec:`
 contributions, resolved by explicit manifest source paths/namespaces, from
-`implements` completion. A trace, a build declaration and a pinned context are
+`Implements:` completion. A trace, a build declaration and a pinned context are
 different evidence; none is a passing verdict. See
 [SpecDoc access](../skills/netfyr/references/specdoc.md) for commands and handoffs.
 
@@ -191,8 +229,13 @@ an unfinished summary remains `incomplete`; never treat it as passing.
 
 ## VM acceptance
 
-`backend.acceptance` exposes a **guest-only** pytest invocation with required
-absolute `guest_checkout`, `guest_probe` and `guest_results` parameters. Binding
+Use `backend.acceptance` for the full integration directory. Where
+`test_engine.py` exists, `engine.acceptance` selects just `-m engine`.
+Both expose a **guest-only** pytest invocation with required
+absolute `guest_checkout`, `guest_probe` and `guest_results` parameters.
+Apply the returned environment in the guest to clear inherited
+`PYTEST_ADDOPTS`. Match JUnit cases against the selected checkout's complete
+expected set or the intended engine subset before claiming coverage. Binding
 them does not establish VM readiness or acquire a lease. Follow the
 [testvm skill](../skills/testvm/SKILL.md), build and deploy the explicitly selected
 probe and complete suite, and read netfyr's `tests/integration/coverage.md`.
@@ -208,7 +251,9 @@ vm-test -m /absolute/task.manifest.json -r backend.acceptance -o /absolute/evide
   -s baseline-known-good -- /path/to/the/already-deployed/guest-check
 ```
 
-The normal VM ownership, prerequisites and evidence workflow still apply.
+Use a fresh evidence directory for each run. Choose `-r engine.acceptance`
+only for the engine-only selection. Keep probe identity, kernel observations
+and JUnit outside the guest. The VM ownership and prerequisite rules still apply.
 `VM_TEST_TASK_MANIFEST` and `VM_TEST_ORACLE_ID` provide the same optional defaults;
 explicit flags override them. Supply both or neither. Before any VM lookup or
 lease claim, the runner checks that the oracle ID names a `vm-test` oracle in
@@ -223,6 +268,6 @@ bytes or requirement conformance. Invalid provenance fails
 before VM contact; Python is needed only when this optional linkage is used.
 
 The catalog's optional `evidence.task_context` records runner support explicitly.
-The executor and transition runners are not integrated with these flags; retain
+The host, executor and transition runners do not use these flags. Retain
 their existing summary/receipts/measurements and an explicit external provenance
 link rather than assuming a manifest environment variable is supported.

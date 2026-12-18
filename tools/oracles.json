@@ -438,6 +438,64 @@
       ]
     },
     {
+      "id": "core.rust",
+      "title": "Core Rust tests on the host",
+      "repo": "netfyr",
+      "description": "Run cargo test for unit, public API integration and documentation tests.",
+      "terms": ["workspace", "library", "crate", "regression"],
+      "context": "host",
+      "evidence_kind": "rust_tests",
+      "limits": [
+        "Check which targets and cases actually ran. Live Linux acceptance requires a disposable VM."
+      ],
+      "files": ["Cargo.toml"],
+      "commands": [{"name": "cargo"}],
+      "runtime": ["Use the toolchain required by the selected workspace."],
+      "parameters": {},
+      "invocation": {
+        "cwd": "{repo}",
+        "argv": ["cargo", "test"],
+        "environment": {}
+      },
+      "effects": ["Cargo may fetch dependencies, write build artifacts and execute project code."],
+      "evidence": {
+        "artifacts": ["stdout and stderr"],
+        "location": "Capture Cargo output and exit status.",
+        "success": "Exit 0 with the intended tests executed. Check ignored cases before claiming coverage."
+      },
+      "docs": ["CONTRIBUTING.md"],
+      "skills": ["skills/netfyr/SKILL.md"]
+    },
+    {
+      "id": "core.shell",
+      "title": "Core shell checks on the host",
+      "repo": "netfyr",
+      "description": "Run make test to build the workspace and execute tests/*.sh.",
+      "terms": ["integration", "repository", "tags", "runner"],
+      "context": "host",
+      "evidence_kind": "shell_tests",
+      "limits": [
+        "This invocation clears inherited test filters, directory overrides and build skips. A separate focused run can exit 0 with no tests matched."
+      ],
+      "files": ["Cargo.toml", "Makefile", "scripts/run-tests.sh"],
+      "commands": [{"name": "make"}, {"name": "bash"}, {"name": "cargo"}],
+      "runtime": ["The selected checkout must contain shell tests and their prerequisites."],
+      "parameters": {},
+      "invocation": {
+        "cwd": "{repo}",
+        "argv": ["make", "test"],
+        "environment": {"TAGS": "", "TESTS_DIR": "", "SKIP_BUILD": ""}
+      },
+      "effects": ["May fetch dependencies, write build artifacts and run checkout scripts on the host."],
+      "evidence": {
+        "artifacts": ["stdout and stderr"],
+        "location": "Capture make output and exit status.",
+        "success": "Exit 0 with all expected scripts listed and a nonzero total matching the passed count."
+      },
+      "docs": ["CONTRIBUTING.md", "scripts/run-tests.sh"],
+      "skills": ["skills/netfyr/SKILL.md"]
+    },
+    {
       "id": "backend.acceptance",
       "title": "Backend Linux acceptance in a disposable VM",
       "repo": "netfyr",
@@ -458,13 +516,15 @@
       "context": "disposable_vm",
       "evidence_kind": "independent_kernel_acceptance",
       "limits": [
-        "Run both backend test modules: 22 cases in the current suite.",
+        "Runs the full integration directory, including engine cases when present. Check collected cases against this checkout's coverage guide.",
         "Outcome-unknown writes and injected malformed responses require separate controlled tests.",
         "Guest pytest invocation requires prior build, deployment and an owned disposable VM."
       ],
       "files": [
         "tests/integration/coverage.md",
         "tests/integration/conftest.py",
+        "tests/integration/backend_harness.py",
+        "tests/integration/pytest.ini",
         "tests/integration/test_backend.py",
         "tests/integration/test_backend_challenges.py",
         "tests/integration/probe/Cargo.toml"
@@ -502,7 +562,7 @@
           "--junitxml",
           "{guest_results}"
         ],
-        "environment": {}
+        "environment": {"PYTEST_ADDOPTS": ""}
       },
       "effects": [
         "Changes guest network namespaces; outer VM workflow may install, deploy and restore a snapshot."
@@ -514,7 +574,7 @@
           "vm-test evidence directory"
         ],
         "location": "Collect results outside the VM before rollback.",
-        "success": "Both modules must execute with no skipped/empty selection; inspect JUnit, probe identity and independent kernel assertions.",
+        "success": "Require exit 0 with every case expected from the selected checkout, including engine cases where present. Check JUnit for missing modules or skips, probe identity and independent kernel assertions.",
         "task_context": {
           "runner_support": "vm-test",
           "manifest": "Optional absolute pinned SpecDoc task manifest; vm-test -m retains unchanged task.manifest.json before VM contact.",
@@ -533,6 +593,61 @@
         "skills/testvm/SKILL.md",
         "skills/netfyr/SKILL.md"
       ]
+    },
+    {
+      "id": "engine.acceptance",
+      "title": "Engine Linux acceptance in a disposable VM",
+      "repo": "netfyr",
+      "description": "Check one-shot engine query, preview, apply and reapply against independent kernel observations.",
+      "terms": ["acceptance", "VM", "policy", "namespace", "probe", "pytest"],
+      "context": "disposable_vm",
+      "evidence_kind": "independent_kernel_acceptance",
+      "limits": [
+        "Only engine-marked tests run. Use backend.acceptance for the full guest suite.",
+        "Worker disconnects need controlled injection in Rust tests."
+      ],
+      "files": [
+        "crates/netfyr-engine/Cargo.toml",
+        "tests/integration/coverage.md",
+        "tests/integration/conftest.py",
+        "tests/integration/backend_harness.py",
+        "tests/integration/pytest.ini",
+        "tests/integration/test_engine.py",
+        "tests/integration/probe/Cargo.toml"
+      ],
+      "commands": [],
+      "runtime": [
+        "Build the matching netfyr-backend-probe and deploy it with the suite to a leased disposable VM.",
+        "Guest requires root, Python, pytest, iproute2, sysctl, setpriv, systemd-detect-virt and kernel support listed in coverage.md."
+      ],
+      "parameters": {
+        "guest_checkout": {"type": "absolute_path", "description": "Deployed netfyr checkout inside the guest"},
+        "guest_probe": {"type": "absolute_path", "description": "Deployed backend-probe with engine support"},
+        "guest_results": {"type": "absolute_path", "description": "Guest JUnit path to collect before rollback"}
+      },
+      "invocation": {
+        "cwd": "{guest_checkout}",
+        "argv": [
+          "python3", "-m", "pytest", "tests/integration", "-m", "engine",
+          "--backend-probe", "{guest_probe}", "--disposable-environment", "--junitxml", "{guest_results}"
+        ],
+        "environment": {"PYTEST_ADDOPTS": ""}
+      },
+      "effects": ["Changes guest network namespaces. The VM workflow may deploy files and restore a snapshot."],
+      "evidence": {
+        "artifacts": ["JUnit XML", "probe hash and kernel provenance", "vm-test evidence directory"],
+        "location": "Collect results outside the VM before rollback.",
+        "success": "Require exit 0 and engine cases executed without skips. Inspect JUnit, probe identity and independent kernel assertions.",
+        "task_context": {
+          "runner_support": "vm-test",
+          "manifest": "Optional absolute pinned SpecDoc task manifest retained by vm-test -m.",
+          "oracle_id": "engine.acceptance",
+          "identity": "Manifest ID and SHA256 link the selected requirements to the retained evidence.",
+          "limits": ["Check source authority and completeness separately. The manifest cannot establish test success."]
+        }
+      },
+      "docs": ["tests/integration/coverage.md"],
+      "skills": ["skills/testvm/SKILL.md", "skills/netfyr/SKILL.md"]
     }
   ]
 }
