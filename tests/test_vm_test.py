@@ -13,6 +13,14 @@ VM_TEST = ROOT / "bin" / "vm-test"
 # The guest is the local machine: ssh and scp act on local paths under the
 # test's temporary directory, and testvm only logs what it was asked to do.
 FAKES = {
+    "node": """#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+snapshot = Path(sys.argv[-1])
+if snapshot.read_bytes() != (Path(__file__).parent.parent / 'task.manifest.json').read_bytes():
+    sys.exit(1)
+sys.stdout.write(json.loads(snapshot.read_bytes())['id'])
+""",
     "testvm": """#!/bin/sh
 if [ "$1" = host ]; then echo guest; exit 0; fi
 echo "$*" >> "$FAKE_LOG"
@@ -54,8 +62,13 @@ class VmTestTest(unittest.TestCase):
             f'#!/bin/sh\necho ran\necho done > {self.guest}/result\nexit 3\n'
         )
         self.exe.chmod(0o755)
+        cli = self.tmp / "cli"
+        (cli / "bin").mkdir(parents=True)
+        (cli / "bin/specdoc.js").touch()
+        (cli / "package.json").write_text('{"name":"specdoc-cli"}')
         self.env = dict(
             os.environ,
+            SPECDOC_CLI=str(cli / "bin/specdoc.js"),
             PATH=f"{fakes}:{os.environ['PATH']}",
             FAKE_LOG=str(self.log),
             TESTVM_DOMAIN="dom",
@@ -159,9 +172,12 @@ class VmTestTest(unittest.TestCase):
 
     def task_manifest(self):
         value = {"schemaVersion": 1, "kind": "specdoc-task-context",
-                 "implementation": {"repository": str(self.tmp), "revision": "a" * 40, "scope": []},
+                 "implementation": {"repository": str(self.tmp), "revision": "a" * 40, "scope": ["."]},
                  "selection": {"dependenciesComplete": True, "requirementsComplete": True},
-                 "sources": [{"id": "requirement", "path": "requirements.md", "repository": str(self.tmp), "revision": "b" * 40, "blob": "d" * 40, "sha256": "c" * 64}],
+                 "declaredGaps": [],
+                 "sources": [{"id": "requirement", "path": "requirements.md", "repository": str(self.tmp),
+                              "role": "governing", "authority": "caller-selected-merged", "namespace": "owner/specs",
+                              "dependencies": [], "requirements": [], "revision": "b" * 40, "blob": "d" * 40, "sha256": "c" * 64}],
                  "requiredGaps": []}
         value["id"] = hashlib.sha256(json.dumps(value, separators=(",", ":")).encode()).hexdigest()
         path = self.tmp / "task.manifest.json"
@@ -175,9 +191,23 @@ class VmTestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 3)
         self.assertEqual(self.meta()["oracle_id"], "backend.acceptance")
         self.assertEqual(self.meta()["task_manifest_id"], value["id"])
+        self.assertEqual(self.meta()["task_manifest_verification"], "specdoc")
+        self.assertEqual(self.meta()["task_manifest_validator"], self.env["SPECDOC_CLI"])
         self.assertEqual(self.meta()["task_manifest_sha256"], hashlib.sha256(manifest.read_bytes()).hexdigest())
         self.assertEqual((self.out / "task.manifest.json").read_bytes(), manifest.read_bytes())
         self.assertEqual(self.meta()["exit"], "3")
+
+    def test_manifest_rejection_or_unavailable_validator_stops_before_claim(self):
+        manifest, _ = self.task_manifest()
+        node = self.tmp / "fakes/node"
+        for case, body in (("invalid", "exit 1"), ("mismatch", "echo unexpected"), ("unavailable", "exit 2")):
+            with self.subTest(case=case):
+                node.write_text("#!/bin/sh\n" + body + "\n")
+                self.out = self.tmp / case
+                result = self.run_vm_test("-m", str(manifest), "-r", "backend.acceptance", "--", str(self.exe))
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(self.log.exists())
+                self.assertFalse((self.out / "task.manifest.json").exists())
 
     def test_manifest_and_oracle_flags_override_optional_environment(self):
         manifest, _ = self.task_manifest()
@@ -217,8 +247,43 @@ class VmTestTest(unittest.TestCase):
                     self.assertEqual(self.meta()["oracle_id"], oracle)
                 else:
                     self.assertEqual(result.returncode, 2)
-                    self.assertIn("manifest preflight", result.stderr)
                     self.assertFalse(self.log.exists())
+
+    def test_manifest_linkage_validates_the_entire_catalog_before_vm_contact(self):
+        manifest, _ = self.task_manifest()
+        self.guest.mkdir()
+        source = Path(self.env["NM_DEVTOOLS"]) / "tools"
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        for module in source.glob("*.py"):
+            (tools / module.name).symlink_to(module)
+        for case in ("duplicate", "schema", "wrong_id", "host", "unsupported", "valid"):
+            with self.subTest(case=case):
+                catalog = json.loads((source / "oracles.json").read_text())
+                entry = next(e for e in catalog["oracles"] if e["id"] == "backend.acceptance")
+                context = entry["evidence"]["task_context"]
+                if case == "duplicate":
+                    catalog["oracles"].append(entry)
+                elif case == "schema":
+                    catalog["schema_version"] = 2
+                elif case == "wrong_id":
+                    context["oracle_id"] = "engine.acceptance"
+                elif case == "host":
+                    entry["context"] = "host"
+                elif case == "unsupported":
+                    context["runner_support"] = "not-integrated"
+                (tools / "oracles.json").write_text(json.dumps(catalog))
+                self.out = self.tmp / case
+                log = self.tmp / f"calls-{case}"
+                result = self.run_vm_test("-s", "none", "-m", str(manifest), "-r", entry["id"],
+                                          "--", str(self.exe), NM_DEVTOOLS=str(self.tmp), FAKE_LOG=str(log))
+                if case == "valid":
+                    self.assertEqual(result.returncode, 3, result.stderr)
+                    self.assertEqual(self.meta()["oracle_id"], entry["id"])
+                else:
+                    self.assertEqual(result.returncode, 2)
+                    self.assertFalse(log.exists())
+                    self.assertFalse((self.out / "task.manifest.json").exists())
 
     def test_bad_manifest_fails_before_any_vm_contact(self):
         manifest, _ = self.task_manifest()
@@ -233,16 +298,22 @@ class VmTestTest(unittest.TestCase):
         manifest, value = self.tmp / "tampered.json", json.loads(valid.read_text())
         value["requiredGaps"] = ["tampered"]
         manifest.write_text(json.dumps(value))
-        for flags in (("-m", str(manifest), "-r", "backend.acceptance"),
-                      ("-m", "/missing", "-r", "backend.acceptance"),
-                      ("-m", "task.manifest.json", "-r", "backend.acceptance"),
-                      ("-m", str(manifest)), ("-r", "backend.acceptance"),
-                      ("-m", str(valid), "-r", "bad ID"),
-                      ("-m", str(valid), "-r", "no.such.oracle"),
-                      ("-m", str(valid), "-r", "executor.saved")):
+        cases = [
+            ("-m", str(manifest), "-r", "backend.acceptance"),
+            ("-m", str(self.tmp / "missing"), "-r", "backend.acceptance"),
+            ("-m", "task.manifest.json", "-r", "backend.acceptance"),
+            ("-m", str(manifest)), ("-r", "backend.acceptance"),
+            ("-m", str(valid), "-r", "bad ID"),
+            ("-m", str(valid), "-r", "no.such.oracle"),
+            ("-m", str(valid), "-r", "executor.saved"),
+        ]
+        for index, flags in enumerate(cases):
             with self.subTest(flags=flags):
+                self.out = self.tmp / f"evidence-{index}"
                 result = self.run_vm_test(*flags, "--", str(self.exe))
                 self.assertEqual(result.returncode, 2)
+                self.assertTrue(self.out.is_dir())
+                self.assertEqual(list(self.out.iterdir()), [])
                 self.assertFalse(self.log.exists())
 
     def test_existing_retained_manifest_is_never_overwritten(self):

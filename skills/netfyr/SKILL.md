@@ -98,8 +98,11 @@ questions, inspect an explicit configuration based on `tools/workspace.example.j
 
 Read the execution context, prerequisites, effects, unresolved inputs, cwd,
 argv, environment and evidence contract before running a selected check.
-`doctor` inspects checkouts and static tool identity. `check` inspects presence
-and parameter binding. Neither runs tests. For past executions match the
+`doctor` inspects checkouts and static tool identity. For a trusted
+`task_manifest` use [`doctor --verify-manifest`](../../docs/tools.md#verify-a-task-manifest)
+with the selected CLI to check pinned Git objects. Confirm merge authority
+and use strict context retrieval separately. `check` inspects presence and
+parameter binding. Neither command runs tests. For past executions match the
 revision, command, selected cases, environment and artifacts to the claimed run.
 If no entry fits, use the selected project's documented runner and state its limits.
 

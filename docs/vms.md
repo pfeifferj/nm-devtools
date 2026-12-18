@@ -48,8 +48,13 @@ elapsed time every 5 seconds.
 ## vm-test
 
 `vm-test [options] -- cmd [args...]` runs one command against a known guest
-state and writes everything needed to judge the run to an evidence directory
-(default `~/.local/state/vm-test/<domain>-<UTC time>`):
+state and saves evidence in `~/.local/state/vm-test/<domain>-<UTC time>`
+by default. Use `-o` to select another directory.
+
+To link evidence to a trusted task pin, pair `-m /absolute/manifest.json`
+with `-r ORACLE`. The host [verifies the pin with SpecDoc](tools.md#verify-a-task-manifest)
+before claiming a VM. Check required gaps and merged authority separately.
+Use a new output directory for every run.
 
 1. claim the domain and roll back to `-s SNAP` (default `baseline-known-good`;
    `none` uses the guest as it is), stepping the guest clock afterwards

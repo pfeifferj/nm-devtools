@@ -212,13 +212,15 @@ and [lifecycle](https://specdoc.josie.cloud/spec-lifecycle/) documentation.
   administrator correction with the original state, exact content, namespace,
   reason, operation UUID and browser consent. Resume the identical operation on
   interruption. Admin edits grant no approval or publication.
-- For a bot use `review get ID` for raw content, open threads and hash.
+- For a bot use `review get ID` for status, raw content, open threads and hash.
+  Restrict comments and inline replies to draft or review status.
   Use `review comment` for an observation, `review suggest` for a quoted
   replacement with rationale, `review reply` for an open inline thread ID.
   Use the returned `--expected-hash` and `--body-file` in the command schema's
   format. On a stale hash reread and re-evaluate the exact outgoing wording.
-  Check `placed` and `unanchored`. On approved or implemented specs suggestions
-  can create Discussion revision requests without changing the note. Inspect
+  Check `placed` and `unanchored`. On approved or implemented specs with board
+  sign-in and editor integration, suggestions create Discussion revision
+  requests. Other deployments keep inline suggestions. Inspect
   `revisionRequests` and `revisionRequestIds`. Do not reply to them as inline threads.
 - MCP `read_note`, `comment`, `suggest_edit` and `reply` require an advertised
   bot tool set, `SPECDOC_BOT_TOKEN`, `SPECDOC_ALLOW_WRITES=true` and exact note IDs

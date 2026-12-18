@@ -25,7 +25,7 @@
       "id": "tool-discovery",
       "required": true,
       "checkout": "tooling",
-      "files": ["bin/nm-tools", "tools/oracles.json", "tools/workspace_doctor.py", "skills/specdoc/SKILL.md", "skills/netfyr/SKILL.md"]
+      "files": ["bin/nm-tools", "tools/oracles.json", "tools/oracle_catalog.py", "tools/workspace_doctor.py", "skills/specdoc/SKILL.md", "skills/netfyr/SKILL.md"]
     },
     {
       "id": "spec-references",

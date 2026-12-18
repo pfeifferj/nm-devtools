@@ -17,8 +17,8 @@
 #     -o DIR         new evidence directory; existing paths are refused (default
 #                    ${XDG_STATE_HOME:-~/.local/state}/vm-test/<domain>-<UTC time>)
 #     -k             keep the guest as the test left it (skip the final rollback)
-#     -m FILE        retain an explicit pinned task manifest (requires -r;
-#                    default $VM_TEST_TASK_MANIFEST)
+#     -m FILE        verify and retain a pin (default $VM_TEST_TASK_MANIFEST)
+#                    requires -r, Python 3.9+, Git 2.45+, Node 22+ and SpecDoc
 #     -r ORACLE      vm-test oracle ID from tools/oracles.json (requires -m;
 #                    default $VM_TEST_ORACLE_ID)
 #
@@ -77,28 +77,28 @@ if [ -n "$MANIFEST" ] || [ -n "$ORACLE" ]; then
   python3 -I - "$TOOLS" "$MANIFEST" "$ORACLE" "$OUT" <<'PY' || exit 2
 import hashlib
 from pathlib import Path
-import re
 import sys
 
 try:
     sys.path.insert(0, sys.argv[1])
-    from workspace_doctor import ORACLE_ID, read_file, read_json, require, task_manifest
+    from oracle_catalog import get_oracle, load_catalog
+    from workspace_doctor import read_file, require, task_manifest, verify_manifest
     source, oracle, output = Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
     require(source.is_absolute(), "task manifest must be an absolute path")
-    require(re.fullmatch(ORACLE_ID, oracle), "invalid oracle ID")
-    entry = next((e for e in read_json(Path(sys.argv[1]) / "oracles.json")["oracles"] if e["id"] == oracle), None)
-    require(entry is not None, f"unknown oracle ID: {oracle}")
+    entry = get_oracle(load_catalog(Path(sys.argv[1]) / "oracles.json"), oracle)
     require(entry["evidence"].get("task_context", {}).get("runner_support") == "vm-test", f"{oracle} does not run under vm-test")
     content = read_file(source)
     manifest = task_manifest(content)
+    validator = verify_manifest(content, manifest["id"])
     with (output / "task.manifest.json").open("xb") as stream:
         stream.write(content)
     with (output / "meta").open("a") as stream:
         stream.write(f"oracle_id={oracle}\ntask_manifest_file=task.manifest.json\n")
         stream.write(f"task_manifest_id={manifest['id']}\ntask_manifest_sha256={hashlib.sha256(content).hexdigest()}\n")
         stream.write(f"task_manifest_required_gaps={len(manifest['requiredGaps'])}\n")
-        stream.write("task_manifest_verification=identity-and-structure; Git source authority and acceptance remain separate\n")
-except (ImportError, OSError, ValueError, TypeError) as error:
+        stream.write("task_manifest_verification=specdoc\n")
+        stream.write(f"task_manifest_validator={validator}\n")
+except (ImportError, OSError, ValueError, TypeError, RecursionError) as error:
     print(f"vm-test: manifest preflight: {error}", file=sys.stderr)
     sys.exit(2)
 PY

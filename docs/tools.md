@@ -92,27 +92,47 @@ The schema-v1 `workspace-doctor` report contains:
   This is a caller-selected authority assertion; local Git does not prove
   remote freshness or forge merge status. No fetch occurs.
 - With `specdoc` configured, entrypoint and runtime hashes, Node presence,
-  parser package metadata and the comparisons below. No JavaScript, native
-  module or package script is loaded.
-- Optional `task_manifest: "/absolute/task.manifest.json"` file SHA256,
-  identity, source selection and gaps. A manifest whose identity or required
-  structure does not check out is `invalid`.
-  SpecDoc must separately verify pinned Git objects and context completeness.
+  parser package metadata and the comparisons below. Default inspection
+  loads no JavaScript, native module or package script.
+- With `task_manifest` set to an absolute path, the file SHA256, identity,
+  source selection and declared gaps. The default `verification` is
+  `identity-only`. A matching ID leaves `content_verified` false.
 
-Exit 1 means a required declared prerequisite is missing or the configured
-merged commit does not match or the manifest is invalid. Exit 0 means inspection found
-no missing required prerequisite; runtime readiness is still unknown. Invalid
-config returns exit 2. JSON preserves full detail and human output is compact.
+Exit 1 means a required prerequisite is missing, a configured commit or
+manifest identity differs, or requested manifest verification failed.
+Exit 0 leaves runtime readiness unknown. Invalid config returns exit 2.
+JSON preserves full detail and human output is compact.
 
-Unlike oracle discovery, the doctor executes fixed local Git reads to inspect
-the selected repositories and checks `git --version` for the minimum required
-version. It disables Git fsmonitor, repository filter drivers, replacement
-objects and optional index locks, and does not inspect submodules. Files are
-limited to regular files of at most 16 MiB; pipes, devices and oversized files
-are reported as unavailable. It never runs project-declared commands,
-other version probes, installs, network access, VMs, namespaces or services.
-Executable names are inspected in absolute PATH directories; paths and JSON
-values are never shell commands.
+By default the doctor checks `git --version` and reads local repositories
+with filter drivers, fsmonitor, replacement objects, lazy fetching and
+optional index locks disabled. It skips submodules. It reads regular files
+of at most 16 MiB for capabilities, config and package inspection. Manifests
+are limited to 1 MiB. It only looks up executable names in absolute PATH
+directories. No commands from project files or the config are executed.
+
+### Verify a task manifest
+
+Use this only for trusted manifests and repositories. Set `task_manifest`
+in the config to the absolute path of a pin created by `specdoc context pin`.
+
+```sh
+export SPECDOC_CLI=/absolute/specdoc/cli/bin/specdoc.js
+nm-tools doctor --config /absolute/workspace-tools.json --verify-manifest --json
+```
+
+Verification requires Git 2.45+, Node 22+ and a trusted `specdoc-cli` installation.
+Without `SPECDOC_CLI` the `specdoc` launcher on PATH must resolve to the
+package's `bin/specdoc.js`. The workspace config never selects executable
+code. Check `task_manifest.validator` to confirm which CLI verified the pin.
+
+The doctor passes a private copy of the exact bytes to SpecDoc's
+`loadManifest`. It checks the implementation revision, scope, source IDs,
+local Git blobs, hashes, section mappings and consistency of required gaps.
+A missing validator or invalid pin fails the check. A verified pin reports
+`verification: specdoc` and `content_verified: true`. It can still have
+required gaps. For acceptance, resolve the merged authority and use
+`specdoc context query TASK --manifest FILE --require-complete` with the
+same selection. Inspect omissions and evidence separately.
 
 ### Choose a SpecDoc copy
 
@@ -265,17 +285,19 @@ Use a fresh evidence directory for each run. Choose `-r engine.acceptance`
 only for the engine-only selection. Keep probe identity, kernel observations
 and JUnit outside the guest. The VM ownership and prerequisite rules still apply.
 `VM_TEST_TASK_MANIFEST` and `VM_TEST_ORACLE_ID` provide the same optional defaults;
-explicit flags override them. Supply both or neither. Before any VM lookup or
-lease claim, the runner checks that the oracle ID names a `vm-test` oracle in
-`tools/oracles.json`, reads the manifest once, applies the doctor's identity and
-structure checks, and retains those exact bytes as
-`task.manifest.json`. It records `oracle_id`, `task_manifest_id`, exact
-`task_manifest_sha256` and required-gap count in the existing `meta` file.
-Choose a new evidence directory for each run. The runner refuses existing paths
-before contacting a VM, including runs without a manifest, so outputs cannot
-inherit another run's context. Manifest retention does not verify Git source
-bytes or requirement conformance. Invalid provenance fails
-before VM contact; Python is needed only when this optional linkage is used.
+explicit flags override them. Supply both or neither. The runner checks the
+local domain map before creating the evidence directory. Before claiming a
+lease or contacting a VM, it validates the whole catalog with the same reader as
+`nm-tools`, requires a `vm-test` entry and performs
+[SpecDoc verification](#verify-a-task-manifest) on the host. Missing
+prerequisites or invalid provenance stop the run. With these flags the host
+needs Python 3.9+, Git 2.45+, Node 22+ and the selected SpecDoc CLI.
+
+The runner retains the exact bytes as `task.manifest.json`. Its `meta` records
+`oracle_id`, `task_manifest_id`, `task_manifest_sha256`,
+`task_manifest_required_gaps`, `task_manifest_verification` and
+`task_manifest_validator`. It refuses existing output paths even without a
+manifest. Review required gaps before using the results for acceptance.
 
 The catalog's optional `evidence.task_context` records runner support explicitly.
 The host, executor and transition runners do not use these flags. Retain

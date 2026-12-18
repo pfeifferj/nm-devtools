@@ -19,7 +19,11 @@ the disposable guest** with absolute guest checkout, probe and result paths.
 Follow the lease workflow below, build and deploy the matching probe and
 complete suite, and retain JUnit, probe identity and kernel evidence outside
 the guest before rollback. When linking a pinned task, pair `vm-test -m FILE`
-with `-r` and the selected oracle ID. See [tool discovery](../../docs/tools.md).
+with `-r` and the selected oracle ID. Use a fresh evidence path. Before VM
+contact the host [verifies the pin](../../docs/tools.md#verify-a-task-manifest)
+using Python 3.9+, Git 2.45+, Node 22+ and SpecDoc. Set `SPECDOC_CLI` to the trusted
+absolute `bin/specdoc.js` path when copies differ. Review required gaps and
+merged authority separately.
 
 ## The VMs
 
