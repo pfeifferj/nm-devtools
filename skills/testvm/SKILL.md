@@ -146,16 +146,24 @@ in the domain XML at `/mnt/nmstate`. Check that both paths select the intended
 checkout. See [provisioning](../../docs/provisioning.md).
 
 ```
-nmstate-vm build           # build nmstatectl for the selected domain
-nmstate-vm deploy          # build and install in the guest's /usr/local/bin
-nmstate-vm apply <state>   # apply a YAML: a local path or a name in nmstate/examples/
-nmstate-vm show [iface]    # nmstatectl show on the VM
-nmstate-vm status          # deployed nmstatectl version
+nmstate-vm build           # cargo build --release nmstatectl on the host
+nmstate-vm deploy          # build + scp to the VM's /usr/local/bin, print version
 nmstate-vm test [args]     # deploy + run tests/integration in the VM; args go to pytest
+nmstate-vm status          # deployed nmstatectl version
+nmstate-vm <cmd> [args]    # any other nmstatectl subcommand, run in the VM:
+                           # show, apply, commit, rollback, edit, policy, gc, gr,
+                           # validate, statistic, format, autoconf, service,
+                           # persist-nic-names, version, ...
 ```
 
-`apply` tries the literal path, then `examples/<state>` and
-`examples/<state>.yml` in the host checkout.
+Any other nmstatectl subcommand is passed through to the guest's nmstatectl
+(`nmstate-vm statistic`, `nmstate-vm gc <state>`, `nmstate-vm commit`, ...).
+For the subcommands that take a state file (`apply`, `gc`, `gr`, `policy`,
+`validate`), each argument naming a state resolves as a literal path, else
+`examples/<state>`, else `examples/<state>.yml` (repo at `~/workspace/nmstate`)
+and is uploaded to the guest; `edit` and `service` run on a tty (editor,
+foreground service). The repo ships ~50 example states (bonds, bridges,
+VLANs, routes, DNS, SR-IOV, ipsec).
 
 `test` builds the workspace, installs `nmstatectl` and `libnmstate.so.2`,
 and runs `pytest tests/integration` in the guest. Rawhide copies the suite

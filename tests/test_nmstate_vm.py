@@ -91,6 +91,70 @@ class NmstateVmTest(unittest.TestCase):
         self.assertIn("cargo build --release --bin nmstatectl", self.log.read_text())
         self.assertNotIn("ssh ", self.log.read_text())
 
+    def test_no_args_prints_usage(self):
+        result = self.run_script("nm-rawhide")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Usage:", result.stdout)
+        self.assertNotIn("unbound variable", result.stderr)
+
+    def test_state_file_commands_upload_resolved_state(self):
+        repo = self.path / "repo"
+        (repo / "examples").mkdir(parents=True)
+        (repo / "examples" / "bond_up.yml").write_text("interfaces: []\n")
+        self.env["NMSTATE_REPO"] = str(repo)
+        for cmd in ("apply", "gc", "gr", "policy", "validate"):
+            with self.subTest(cmd=cmd):
+                self.log.unlink(missing_ok=True)
+                result = self.run_script("nm-rawhide", cmd, "bond_up", "--no-verify")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = self.log.read_text()
+                self.assertIn("scp -q", calls)
+                self.assertIn(
+                    f"ssh nm-vm nmstatectl {cmd} /tmp/nmstate-vm-bond_up.yml --no-verify",
+                    calls,
+                )
+
+    def test_pass_through_and_alias_commands(self):
+        for args, expected in (
+            (("show", "eth1"), "ssh nm-vm nmstatectl show eth1"),
+            (("commit",), "ssh nm-vm nmstatectl commit"),
+            (("statistic",), "ssh nm-vm nmstatectl statistic"),
+            (("version",), "ssh nm-vm nmstatectl version"),
+            (("s", "-k"), "ssh nm-vm nmstatectl show -k"),
+        ):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                result = self.run_script("nm-rawhide", *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(expected, self.log.read_text())
+
+    def test_mutating_commands_claim_the_lease(self):
+        for cmd in ("apply", "commit", "rollback", "edit", "autoconf",
+                    "service", "persist-nic-names"):
+            with self.subTest(cmd=cmd):
+                self.log.unlink(missing_ok=True)
+                result = self.run_script("nm-rawhide", cmd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lease = self.path / "testvm" / "nm-rawhide.lease"
+                self.assertIn(f"reason=nmstate-vm {cmd}",
+                              lease.read_text().splitlines())
+
+    def test_query_commands_do_not_claim_the_lease(self):
+        for cmd in ("show", "statistic", "format", "gc", "gr", "validate",
+                    "policy", "version"):
+            with self.subTest(cmd=cmd):
+                self.log.unlink(missing_ok=True)
+                result = self.run_script("nm-rawhide", cmd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("claim", self.log.read_text())
+                self.assertFalse((self.path / "testvm" / "nm-rawhide.lease").exists())
+
+    def test_alias_of_mutating_command_claims_the_lease(self):
+        result = self.run_script("nm-rawhide", "a", "nonexistent.yml")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lease = self.path / "testvm" / "nm-rawhide.lease"
+        self.assertIn("reason=nmstate-vm apply", lease.read_text().splitlines())
+
 
 if __name__ == "__main__":
     unittest.main()

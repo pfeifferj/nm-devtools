@@ -22,7 +22,7 @@ See [tool discovery](docs/tools.md) for the configuration and evidence limits.
 | `bin/testvm` | lifecycle for the nmtest VMs: up/down/status/rollback/snapshot, `-d` or `$TESTVM_DOMAIN` picks the domain |
 | `bin/nm-vm` | install build dependencies and build/deploy/run NetworkManager inside the VM |
 | `bin/vm-test` | run one command in a VM from a snapshot: prerequisites, hash-checked deploy, evidence collection, rollback |
-| `bin/nmstate-vm` | build nmstatectl on the host (Rawhide) or inside the guest (Stream 9/10), deploy and apply YAML states |
+| `bin/nmstate-vm` | build nmstatectl on the host (Rawhide) or inside the guest (Stream 9/10), deploy it, and run any nmstatectl subcommand in the guest |
 | `bin/nm-transitions` | harvest (state, action, next-state) records in a rootless netns; no VM involved |
 | `bin/nm-tui-drive` | drive nmtui against the NM mock service over a pty; asserts on activations, never on the screen |
 | `bin/net-diagnose` | analyze Linux network evidence from native checks or sos reports; optional active probes |
